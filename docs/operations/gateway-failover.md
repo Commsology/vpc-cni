@@ -89,7 +89,7 @@ To see who leads, read the operator log. It names the pod that holds the lease.
 
 ## Build the images in the cluster
 
-Do not build on the laptop. See [Release images to IBM Container Registry](../release-images.md) for the full release steps. Two rules matter for failover:
+Do not build on the laptop. Build the images as the README describes. Two rules matter for failover:
 
 - Build the operator image from the root of the source files of this series.
 - Build the router image with `--from-dir=router`. A build from the root gives the operator's distroless image. It has no shell, and the router does not start.
