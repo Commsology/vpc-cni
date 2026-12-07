@@ -1,0 +1,425 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+rules:
+  # Metrics are served over TLS to callers whose token the API server accepts
+  # and who may get /metrics, so the operator asks who a token is and what that
+  # user may do. Create only.
+  - apiGroups:
+      - authentication.k8s.io
+      - authorization.k8s.io
+    resources:
+      - tokenreviews
+      - subjectaccessreviews
+    verbs:
+      - create
+  # Pre-shared keys of VPCSiteVPNs. No list and no watch, so the operator
+  # cannot enumerate Secrets. It reads only a Secret that a VPCSiteVPN names
+  # and that carries the label vpc.rovs.ibm.com/psk=true. create, update and
+  # delete are for the IPsec config Secret (<gateway>-ipsec) of a gateway that
+  # a provider gateway VPCSiteVPN names; the operator changes only a Secret
+  # that gateway controls.
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    verbs:
+      - get
+      - create
+      - update
+      - delete
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - vpcsubnets
+      - virtualnetworkinterfaces
+      - vlanattachments
+      - floatingips
+      - vpcnetworkgateways
+      - vpcvirtualmachines
+      - vpcsitevpns
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - vpcsubnets/status
+      - virtualnetworkinterfaces/status
+      - vlanattachments/status
+      - floatingips/status
+      - vpcnetworkgateways/status
+      - vpcvirtualmachines/status
+      - vpcsitevpns/status
+    verbs:
+      - get
+      - update
+      - patch
+  # Tenants are written by admins; the operator only reads them and reports
+  # usage in their status.
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - tenants
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - tenants/status
+    verbs:
+      - get
+      - update
+      - patch
+  # Multi-site. Admins write the site object in Git; the operator reads it and
+  # reports in status. It never creates, deletes or patches the spec.
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - vpcsites
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - vpcsites/status
+    verbs:
+      - get
+      - update
+      - patch
+  # Distributed firewall. Admins write groups and policies. The operator reads
+  # them and reports in status. It updates a group only to add or remove its
+  # finalizer. It never creates, deletes or patches either kind.
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - workloadgroups
+    verbs:
+      - get
+      - list
+      - watch
+      - update
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - firewallpolicies
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - workloadgroups/status
+      - firewallpolicies/status
+    verbs:
+      - get
+      - update
+  # Load balancers. Admins write them; the operator reads them, writes their
+  # status and adds or removes its finalizer. It never creates or deletes one.
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - vpcloadbalancers
+    verbs:
+      - get
+      - list
+      - watch
+      - update
+      - patch
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - vpcloadbalancers/status
+    verbs:
+      - get
+      - update
+      - patch
+  # The compiled rules. The operator changes only objects with its label and
+  # a fw- name. No watch: the list is read on every pass.
+  - apiGroups:
+      - k8s.cni.cncf.io
+    resources:
+      - multi-networkpolicies
+    verbs:
+      - get
+      - list
+      - create
+      - update
+      - delete
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - vpcsubnets/finalizers
+      - virtualnetworkinterfaces/finalizers
+      - vlanattachments/finalizers
+      - floatingips/finalizers
+      - vpcnetworkgateways/finalizers
+      - vpcvirtualmachines/finalizers
+      - vpcsitevpns/finalizers
+      - vpcloadbalancers/finalizers
+    verbs:
+      - update
+  - apiGroups:
+      - k8s.ovn.org
+    resources:
+      - clusteruserdefinednetworks
+      - userdefinednetworks
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - k8s.ovn.org
+    resources:
+      - clusteruserdefinednetworks/finalizers
+      - userdefinednetworks/finalizers
+    verbs:
+      - update
+  - apiGroups:
+      - k8s.cni.cncf.io
+    resources:
+      - network-attachment-definitions
+    verbs:
+      - get
+      - list
+      - watch
+  # The route VNI of a gateway with VPC routes attaches through a NAD of its own,
+  # a copy of the uplink NAD's config that the gateway creates and removes.
+  - apiGroups:
+      - k8s.cni.cncf.io
+    resources:
+      - network-attachment-definitions
+    verbs:
+      - create
+      - update
+      - patch
+      - delete
+  # The firewall reads a VM's persistent primary UDN address from the
+  # IPAMClaim OVN-Kubernetes keeps for it.
+  - apiGroups:
+      - k8s.cni.cncf.io
+    resources:
+      - ipamclaims
+    verbs:
+      - get
+      - list
+      - watch
+  {{- if .Values.nncp.enabled }}
+  # NNCP management for LocalNet OVS bridge-mappings (nncp.enabled). The operator
+  # creates/deletes NodeNetworkConfigurationPolicies per LocalNet network and reads
+  # NodeNetworkState to auto-detect the trunk NIC when nncp.secondaryNIC is unset.
+  - apiGroups:
+      - nmstate.io
+    resources:
+      - nodenetworkconfigurationpolicies
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - nmstate.io
+    resources:
+      - nodenetworkstates
+    verbs:
+      - get
+      - list
+      - watch
+  {{- end }}
+  - apiGroups:
+      - kubevirt.io
+    resources:
+      - virtualmachines
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  # The firewall reads VirtualMachineInstances to tell which launcher pod a VM
+  # is running in. Read only.
+  - apiGroups:
+      - kubevirt.io
+    resources:
+      - virtualmachineinstances
+    verbs:
+      - get
+      - list
+      - watch
+  # The operator reads nodes (readiness, worker ID labels) and never writes them.
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - events
+      - configmaps
+      - persistentvolumeclaims
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+  # pods get delete additionally: the VPCNetworkGateway reconciler replaces
+  # router pods whose spec drifted (Multus attachments/image) by
+  # delete-and-recreate. No other core resource is ever deleted.
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  # Earlier operator versions granted the router SCC to a per-namespace
+  # vng-router ServiceAccount through a vng-router-scc RoleBinding. The operator
+  # removes it: per gateway, and in every namespace once at startup. Named
+  # delete only, and kept when gatewayScc is off, because the grant still holds.
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - rolebindings
+    resourceNames:
+      - vng-router-scc
+    verbs:
+      - delete
+  # The firewall sets the OVN acl-logging annotation on a Namespace (OVN reads it
+  # there only) and removes it again; it only touches annotations it marked.
+  - apiGroups:
+      - ""
+    resources:
+      - namespaces
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
+  # The VPCNetworkGateway reconciler keeps one NetworkPolicy (vng-router-ingress)
+  # in each gateway namespace so only the operator reaches the router agent. It
+  # puts the policy back when it is edited and never deletes it.
+  # The firewall writes NetworkPolicies for VMs on primary networks. It deletes
+  # only its own: objects named fw-... that carry its managed-by label.
+  - apiGroups:
+      - networking.k8s.io
+    resources:
+      - networkpolicies
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  {{- if .Values.gatewayMetrics.podMonitor.enabled }}
+  # One PodMonitor in each gateway namespace, owned by the gateway, so user
+  # workload monitoring (which scrapes only a PodMonitor's own namespace) reaches
+  # the router metrics. No list or watch: the operator reads one by name.
+  - apiGroups:
+      - monitoring.coreos.com
+    resources:
+      - podmonitors
+    verbs:
+      - get
+      - create
+      - update
+      - delete
+  {{- end }}
+  {{- if .Values.tenantAccess.enabled }}
+  # Tenant members. The operator makes one Role and RoleBinding per tenant
+  # namespace and a ClusterRole and binding per tenant. It holds every right it
+  # hands out, so the API server's escalation check holds it to that, and it has
+  # neither escalate nor bind. An admission policy (tenant-access-policy.yaml)
+  # lets it change only objects that carry the tenant access label, plus the
+  # router image-pull RoleBinding it already makes.
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - roles
+      - rolebindings
+      - clusterroles
+      - clusterrolebindings
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - delete
+  # Rights the tenant Roles hand out that the rules above do not already give the
+  # operator (pkg/tenant/access.go; render-check.sh keeps the two in step).
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - floatingips/status
+      - virtualnetworkinterfaces/status
+      - vpcloadbalancers/status
+      - vpcnetworkgateways/status
+      - vpcsitevpns/status
+      - vpcvirtualmachines/status
+    verbs:
+      - list
+      - watch
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - vpcloadbalancers
+    verbs:
+      - create
+      - delete
+  # The console right the operator hands to members (resourceNames limit it to
+  # the tenant). The operator holds it only so the API server lets it grant it.
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - vpcnetworking
+    verbs:
+      - get
+      - update
+  {{- end }}
+  {{- if .Values.gatewayScc.enabled }}
+  # The VPCNetworkGateway reconciler creates a dedicated router ServiceAccount
+  # in each gateway's namespace. Create-only. SCC access is bound to the
+  # operator itself (gateway-scc ClusterRoleBinding), not to that account.
+  - apiGroups:
+      - ""
+    resources:
+      - serviceaccounts
+    verbs:
+      - get
+      - create
+  {{- end }}

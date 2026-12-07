@@ -1,0 +1,39 @@
+{{- if .Values.gateway.imagePullFromReleaseNamespace }}
+# Router pods run in the gateway's own namespace but pull the router image from
+# the release namespace's internal registry. The operator lets the account a
+# router pod runs as pull it, with one RoleBinding per gateway namespace in this
+# namespace, and removes it with the namespace's last gateway. So it needs to
+# create and delete RoleBindings here, and to bind system:image-puller (a role
+# it does not hold itself) and no other role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-image-pull-grants
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [create, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [system:image-puller]
+    verbs: [bind]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-image-pull-grants
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-image-pull-grants
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rovs-vpc-cni-lite.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

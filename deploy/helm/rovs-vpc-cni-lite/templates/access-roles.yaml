@@ -1,0 +1,135 @@
+# Who may use the console and BFF. The BFF asks the API server whether the
+# caller holds a verb on the cluster-scoped "vpcnetworking" resource (get for
+# reads, update for writes). The roles also give matching rights on the CRDs.
+# They are not aggregated into view/edit/admin: grant them on purpose.
+{{- $crds := list "vpcsubnets" "virtualnetworkinterfaces" "vlanattachments" "floatingips" "vpcnetworkgateways" "vpcsitevpns" "vpcvirtualmachines" }}
+{{- define "rovs-vpc-cni-lite.consoleReads" }}
+  # What the console pages read besides this project's own objects. The BFF
+  # reads as the user, so a user needs these to see the pages.
+  - apiGroups: [k8s.ovn.org]
+    resources: [clusteruserdefinednetworks, userdefinednetworks]
+    verbs: [get, list, watch]
+  - apiGroups: [kubevirt.io]
+    resources: [virtualmachines, virtualmachineinstances]
+    verbs: [get, list, watch]
+  - apiGroups: [k8s.cni.cncf.io]
+    resources: [network-attachment-definitions, ipamclaims]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list]
+  - apiGroups: [k8s.cni.cncf.io]
+    resources: [multi-networkpolicies]
+    verbs: [get, list]
+  - apiGroups: [policy.networking.k8s.io]
+    resources: [adminnetworkpolicies, baselineadminnetworkpolicies]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods, namespaces]
+    verbs: [get, list, watch]
+  - apiGroups: [config.openshift.io]
+    resources: [infrastructures]
+    verbs: [get]
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rovs-vpc-cni-lite-viewer
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [vpcnetworking]
+    verbs: [get]
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources:
+      {{- range $crds }}
+      - {{ . }}
+      - {{ . }}/status
+      {{- end }}
+    verbs: [get, list, watch]
+  # Tenants: read here. Their status is written by the operator only.
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [tenants, tenants/status]
+    verbs: [get, list, watch]
+  # Firewall groups and policies: read here. Their status is the operator's report.
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [workloadgroups, workloadgroups/status, firewallpolicies, firewallpolicies/status]
+    verbs: [get, list, watch]
+  # Load balancers: read here. Their status is the operator's report.
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [vpcloadbalancers, vpcloadbalancers/status]
+    verbs: [get, list, watch]
+  # Sites: read here. The spec comes from Git, the status from the operator.
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [vpcsites, vpcsites/status]
+    verbs: [get, list, watch]
+{{- include "rovs-vpc-cni-lite.consoleReads" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rovs-vpc-cni-lite-admin
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [vpcnetworking]
+    verbs: [get, update]
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources:
+      {{- range $crds }}
+      - {{ . }}
+      - {{ . }}/status
+      {{- end }}
+    verbs: [get, list, watch, create, update, patch, delete]
+  # Tenants: an admin defines them. Status is the operator's report, so an
+  # admin can read it but not write it.
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [tenants]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [tenants/status]
+    verbs: [get, list, watch]
+  # Firewall: an admin defines groups and policies. Status is the operator's
+  # report, so an admin can read it but not write it.
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [workloadgroups, firewallpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [workloadgroups/status, firewallpolicies/status]
+    verbs: [get, list, watch]
+  # Load balancers: an admin defines them. Status holds member health from the
+  # VPC, so an admin can read it but not write it.
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [vpcloadbalancers]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [vpcloadbalancers/status]
+    verbs: [get, list, watch]
+  # Sites: read only, also for an admin. Which site is Active is set in Git
+  # (or by a cluster admin), not from the console.
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [vpcsites, vpcsites/status]
+    verbs: [get, list, watch]
+{{- include "rovs-vpc-cni-lite.consoleReads" . }}
+{{- if .Values.capture.enabled }}
+  # Traffic capture: the console asks the cluster whether the caller holds this
+  # right, then the BFF's own account does the pod work. The admin holds no pod
+  # right for it, and the viewer holds nothing.
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [vpcnetworking/capture]
+    verbs: [create]
+{{- end }}
+{{- if .Values.traceflow.probe.enabled }}
+  # Real test packet: the console asks the cluster whether the caller holds this
+  # right, then the BFF's own account runs the one command. The admin holds no
+  # exec right, and the viewer holds nothing.
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources: [vpcnetworking/traceprobe]
+    verbs: [create]
+{{- end }}
+  # An admin makes and removes user-defined networks from the console.
+  - apiGroups: [k8s.ovn.org]
+    resources: [clusteruserdefinednetworks, userdefinednetworks]
+    verbs: [create, update, delete]

@@ -1,0 +1,71 @@
+#!/bin/bash
+# Health checks for the router container.
+#
+#   gw-health --live    the supervisors run and are not restart-looping
+#   gw-health --ready   interfaces, forwarding, nft tables and DHCP/DNS sockets are up
+#
+# GW_IFACES lists the segments and their router addresses: "net2=10.1.0.1 net3=10.2.0.1".
+# Whether a segment serves DHCP or DNS is read from the config its dnsmasq runs
+# (/run/gw/<iface>/dnsmasq.conf), not the ConfigMap copy: a refused update
+# leaves the old dnsmasq serving, and that must not cost readiness.
+# GW_NFT_TABLES lists the ip nft tables the spec asks for ("nat filter").
+set -u
+RUN=${GW_RUN_DIR:-/run/gw}
+IP=${GW_IP:-ip}
+SS=${GW_SS:-ss}
+NFT=${GW_NFT:-nft}
+FWD=${GW_PROC_FWD:-/proc/sys/net/ipv4/ip_forward}
+MAX_RESTARTS=5
+WINDOW=300
+
+fail() { echo "gw-health: $*" >&2; exit 1; }
+
+live() {
+  local d now since n
+  now=$(date +%s)
+  since=$((now - WINDOW))
+  for d in "$RUN"/net*/; do
+    [ -d "$d" ] || continue
+    if ! { [ -f "$d/supervisor.pid" ] && kill -0 "$(cat "$d/supervisor.pid")" 2>/dev/null; }; then
+      fail "supervisor for $(basename "$d") is not running"
+    fi
+    n=$(awk -v s="$since" '$1 >= s' "$d/restarts.log" 2>/dev/null | wc -l | tr -d ' ')
+    [ "$n" -le "$MAX_RESTARTS" ] || fail "$(basename "$d") restarted $n times in $((WINDOW / 60)) minutes"
+  done
+}
+
+ready() {
+  local spec name addr conf t
+  [ "$(cat "$FWD" 2>/dev/null)" = 1 ] || fail "ip_forward is not 1"
+  for t in ${GW_NFT_TABLES:-}; do
+    "$NFT" list table ip "$t" >/dev/null 2>&1 || fail "nft table ip $t is missing"
+  done
+  for spec in ${GW_IFACES:-}; do
+    name=${spec%%=*}
+    addr=${spec#*=}
+    "$IP" -o link show "$name" 2>/dev/null | grep -q '[<,]UP[,>]' || fail "$name is not up"
+    # A standby (gateway high availability) holds no segment address and runs no
+    # dnsmasq until the operator promotes it; its readiness is forwarding, rules
+    # and links.
+    [ "$(cat "$RUN/role" 2>/dev/null)" = standby ] && continue
+    "$IP" -o -4 addr show dev "$name" 2>/dev/null | grep -q "inet $addr/" || fail "$name has no address $addr"
+
+    # What dnsmasq must serve is in the config it runs: DHCP when it has a
+    # range, DNS unless it switches the port off. No config, nothing to serve.
+    conf=$RUN/$name/dnsmasq.conf
+    [ -f "$conf" ] || continue
+    if grep -q '^dhcp-range=' "$conf"; then
+      "$SS" -H -lun 2>/dev/null | grep -Eq "(%$name|$addr):67( |$)" || fail "UDP 67 is not bound on $name"
+    fi
+    if ! grep -q '^port=0$' "$conf"; then
+      "$SS" -H -lun 2>/dev/null | grep -Eq "$addr:53( |$)" || fail "UDP 53 is not bound on $addr"
+      "$SS" -H -ltn 2>/dev/null | grep -Eq "$addr:53( |$)" || fail "TCP 53 is not bound on $addr"
+    fi
+  done
+}
+
+case ${1:-} in
+  --live) live ;;
+  --ready) ready ;;
+  *) echo "usage: gw-health --live|--ready" >&2; exit 2 ;;
+esac

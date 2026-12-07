@@ -1,0 +1,158 @@
+{{- if .Values.traceflow.probe.enabled }}
+{{- $bff := printf "system:serviceaccount:%s:%s-bff" .Release.Namespace (include "rovs-vpc-cni-lite.fullname" .) }}
+# The real test packet of a trace runs one command in a gateway router pod, as
+# the BFF's service account. RBAC cannot narrow pods/exec to one pod label, so
+# this policy narrows what the account may run: every exec by that account must
+# be in a container named gateway, with no stdin and no terminal, and the
+# pod named like a router pod (vng- or vngb-), and the command must be exactly one echo request (ping -n -c 1 -W 3 [-I <source>] <address>) or one
+# TCP connect (nc -z -w 3 [-s <source>] <address> <port>). The optional source
+# is one IPv4 address, the gateway's public address that the probe leaves from.
+# Nothing else the account tries gets through. Other users' exec is not matched.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-traceprobe
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CONNECT"]
+        resources: ["pods/exec", "pods/attach"]
+  matchConditions:
+    - name: console-account
+      expression: "request.userInfo.username == '{{ $bff }}'"
+  variables:
+    - name: cmd
+      expression: "has(object.command) ? object.command : []"
+    - name: addr
+      expression: >-
+        size(variables.cmd) == 9 ? variables.cmd[8] : (size(variables.cmd) == 8 ? variables.cmd[6] :
+        (size(variables.cmd) == 7 ? variables.cmd[6] : (size(variables.cmd) == 6 ? variables.cmd[4] : '')))
+    - name: src
+      expression: "size(variables.cmd) == 9 ? variables.cmd[7] : (size(variables.cmd) == 8 ? variables.cmd[5] : '')"
+    - name: port
+      expression: "size(variables.cmd) == 8 ? variables.cmd[7] : (size(variables.cmd) == 6 ? variables.cmd[5] : '')"
+  validations:
+    - expression: "request.resource.resource == 'pods' && request.subResource == 'exec'"
+      message: "the console's account may only exec, never attach"
+    - expression: "request.name.matches('^vngb?-')"
+      message: "the console may exec only in a pod the operator names as a gateway router pod (vng- or vngb-). RBAC and this policy cannot see pod labels or owners; the BFF checks the owner before it execs"
+    - expression: >-
+        has(object.container) && object.container == 'gateway' &&
+        (!has(object.stdin) || object.stdin == false) && (!has(object.tty) || object.tty == false)
+      message: "the console may exec only in the container named gateway, with no stdin and no terminal"
+    - expression: >-
+        ((size(variables.cmd) == 7 || (size(variables.cmd) == 9 && variables.cmd[6] == '-I')) &&
+          variables.cmd[0] == 'ping' && variables.cmd[1] == '-n' && variables.cmd[2] == '-c' &&
+          variables.cmd[3] == '1' && variables.cmd[4] == '-W' && variables.cmd[5] == '3') ||
+        ((size(variables.cmd) == 6 || (size(variables.cmd) == 8 && variables.cmd[4] == '-s')) &&
+          variables.cmd[0] == 'nc' && variables.cmd[1] == '-z' && variables.cmd[2] == '-w' &&
+          variables.cmd[3] == '3' && variables.port.matches('^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$'))
+      message: "the console may run only one ping -n -c 1 -W 3 [-I <source>] <address> or one nc -z -w 3 [-s <source>] <address> <port> (port 1 to 65535)"
+    - expression: >-
+        variables.addr.matches('^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$') &&
+        !variables.addr.startsWith('127.') && variables.addr != '0.0.0.0' &&
+        !variables.addr.matches('^(22[4-9]|23[0-9])\\.') && variables.addr != '255.255.255.255'
+      message: "the address must be one IPv4 address, each part 0 to 255 with no leading zero, and not 0.0.0.0, 127/8, 224/4 or 255.255.255.255"
+    - expression: >-
+        variables.src == '' || (variables.src.matches('^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$') &&
+        !variables.src.startsWith('127.') && variables.src != '0.0.0.0' &&
+        !variables.src.matches('^(22[4-9]|23[0-9])\\.') && variables.src != '255.255.255.255')
+      message: "the source address, when given, must be one IPv4 address, each part 0 to 255 with no leading zero, and not 0.0.0.0, 127/8, 224/4 or 255.255.255.255"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-traceprobe
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "rovs-vpc-cni-lite.fullname" . }}-traceprobe
+  validationActions: [Deny]
+---
+# The BFF sends a test packet only from a pod the gateway controls. Anyone who
+# can create pods in a namespace could write a gateway's name and UID into a
+# pod's ownerReferences, or name the vng-router service account, so this policy
+# lets only the operator create such a pod, or add such an owner or account to
+# one. The operator creates router pods directly with its own account, so its
+# gateway pod creation is unchanged. Updates that do not add an owner or the
+# account (a status or label change) pass. A pod that already has the owner or
+# the account is also locked: nobody but the operator may change its owner
+# references, its container, init container or ephemeral container images, or
+# add an ephemeral container, because the BFF execs into it.
+{{- $operator := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "rovs-vpc-cni-lite.fullname" .) }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-traceprobe-owner
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+  matchConditions:
+    - name: not-the-operator
+      expression: "request.userInfo.username != '{{ $operator }}'"
+    - name: gateway-owned-or-router-account
+      expression: >-
+        (has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, o.kind == 'VPCNetworkGateway')) ||
+        (has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'vng-router') ||
+        (oldObject != null && has(oldObject.metadata.ownerReferences) && oldObject.metadata.ownerReferences.exists(o, o.kind == 'VPCNetworkGateway')) ||
+        (oldObject != null && has(oldObject.spec.serviceAccountName) && oldObject.spec.serviceAccountName == 'vng-router')
+  variables:
+    - name: ownedNow
+      expression: >-
+        has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, o.kind == 'VPCNetworkGateway')
+    - name: ownedBefore
+      expression: >-
+        oldObject != null && has(oldObject.metadata.ownerReferences) && oldObject.metadata.ownerReferences.exists(o, o.kind == 'VPCNetworkGateway')
+    - name: saNow
+      expression: "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'vng-router'"
+    - name: saBefore
+      expression: "oldObject != null && has(oldObject.spec.serviceAccountName) && oldObject.spec.serviceAccountName == 'vng-router'"
+    - name: ownerRefsNow
+      expression: "has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []"
+    - name: ownerRefsBefore
+      expression: "oldObject != null && has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []"
+    - name: imagesNow
+      expression: >-
+        object.spec.containers.map(c, c.image) +
+        (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : [])
+    - name: imagesBefore
+      expression: >-
+        oldObject == null ? [] : oldObject.spec.containers.map(c, c.image) +
+        (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : [])
+    - name: ephemeralNow
+      expression: "has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers.map(c, c.image) : []"
+    - name: ephemeralBefore
+      expression: "oldObject != null && has(oldObject.spec.ephemeralContainers) ? oldObject.spec.ephemeralContainers.map(c, c.image) : []"
+  validations:
+    - expression: "!variables.ownedNow || variables.ownedBefore"
+      message: "only the rovs-vpc-cni-lite operator may make a pod owned by a VPCNetworkGateway"
+    - expression: "!variables.saNow || variables.saBefore"
+      message: "only the rovs-vpc-cni-lite operator may make a pod that uses the vng-router service account"
+    - expression: >-
+        oldObject == null || !(variables.ownedBefore || variables.saBefore) ||
+        (variables.ownerRefsNow == variables.ownerRefsBefore && variables.imagesNow == variables.imagesBefore &&
+          variables.ephemeralNow == variables.ephemeralBefore)
+      message: "only the rovs-vpc-cni-lite operator may change the owner references, the container images or the ephemeral containers of a gateway router pod"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-traceprobe-owner
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "rovs-vpc-cni-lite.fullname" . }}-traceprobe-owner
+  validationActions: [Deny]
+{{- end }}

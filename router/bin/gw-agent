@@ -1,0 +1,212 @@
+#!/bin/bash
+# HTTP handler for one connection of the member agent; ncat runs it with
+# --sh-exec, so the request is on stdin and the reply goes to stdout.
+#
+#   GET  /healthz                  200 when gw-health --ready passes, else 503
+#   GET  /role                     role=<r>&epoch=<n> as last accepted
+#   POST /role  role=<r>&epoch=<n> r is active or standby; 409 when n is lower
+#                                  than the highest epoch this member has seen
+#   POST /peer  ip=<pod IP>        the other member's address: state sync runs against it
+#   GET  /peer-health?ip=<pod IP>  reachable=true|false: does THIS member get a status
+#                                  reply (the read-only status port, not this control
+#                                  port) from that address right now (0.4 s at most).
+#                                  The operator asks the standby this before it
+#                                  promotes over a silent active: a witness.
+#   GET  /leases/<netN>            the DHCP lease file (the operator copies it to the standby)
+#   POST /leases/<netN>            replace the lease file (a standby only)
+#
+# The operator decides who is active; the member only obeys, and refuses an old
+# order. GW_SEGMENT_ADDRS lists the segment addresses with their prefix:
+# "net2=10.1.0.1/24 net3=10.2.0.1/24".
+set -u
+RUN=${GW_RUN_DIR:-/run/gw}
+IP=${GW_IP:-ip}
+ARPING=${GW_ARPING:-arping}
+HEALTH=${GW_HEALTH:-/usr/local/bin/gw-health}
+DHCPD=${GW_DHCPD:-gw-dhcpd}
+LBD=${GW_LBD:-/usr/local/bin/gw-lbd}
+IPSECD=${GW_IPSECD:-/usr/local/bin/gw-ipsecd}
+IPSEC_DIR=${GW_IPSEC_DIR:-/etc/gw-ipsec}
+CONNTRACKD=${GW_CONNTRACKD:-conntrackd}
+LEASES=${GW_LEASE_DIR:-/var/lib/dnsmasq}
+CTCONF=$RUN/conntrackd.conf
+STATUS_PORT=${GW_STATUS_PORT:-9102}
+PEERPROBE=${GW_PEERPROBE:-peer_probe}
+
+# One connection may take READ_TIMEOUT seconds at most, whatever it does: ncat
+# allows four at a time, and a client that connects and goes quiet would
+# otherwise hold one for ever. The timer has its descriptors closed so it does
+# not keep the client's connection open after the reply.
+READ_TIMEOUT=${GW_READ_TIMEOUT:-10}
+{ sleep "$READ_TIMEOUT"; kill -TERM $$; } </dev/null >/dev/null 2>&1 &
+WATCHDOG=$!
+trap 'kill "$WATCHDOG" 2>/dev/null' EXIT
+
+reply() { # <status line> <body>
+  printf 'HTTP/1.0 %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' "$1" "${#2}" "$2"
+}
+
+read -r method path _ || exit 0
+len=0
+while read -r h; do
+  h=${h%$'\r'}
+  [ -z "$h" ] && break
+  case $(printf '%s' "$h" | tr '[:upper:]' '[:lower:]') in content-length:*) len=${h#*:}; len=${len// /} ;; esac
+done
+body=
+[ "${len:-0}" -gt 0 ] 2>/dev/null && [ "$len" -le 1048576 ] && body=$(head -c "$len")
+
+# peer_probe <ip> <port>: succeeds when the status service there sends its first
+# byte, a "{", within 0.4 s. A bare connect is not enough: a hung service behind
+# ncat still accepts connections.
+peer_probe() { timeout 0.4 bash -c 'exec 3<>"/dev/tcp/$1/$2" && IFS= read -r -N 1 c <&3 && [ "$c" = "{" ]' _ "$1" "$2" </dev/null >/dev/null 2>&1; }
+
+segments() { for spec in ${GW_SEGMENT_ADDRS:-}; do echo "$spec"; done; }
+
+# conntrackd keeps the standby's connection table in step (unicast FTFW) so
+# established flows survive a failover. It starts when the operator has told us
+# the peer's address, and is restarted only when that address changes.
+# "conntrackd -d" forks and the parent exits, so $! is never the daemon's pid. Find the
+# daemon by the command line it was started with: its own -d -C <config> pair.
+ct_pids() { ps -axo pid=,args= | awk -v m="-d -C $CTCONF" -v me="$$" '$1 != me && $2 !~ /awk$/ && index($0, m) {print $1}'; }
+ct_running() { [ -n "$(ct_pids)" ]; }
+
+# ct_stop ends the daemon and waits until it has gone, so the new one can take the lock file.
+ct_stop() {
+  local pids i
+  pids=$(ct_pids)
+  [ -n "$pids" ] && kill -TERM $pids 2>/dev/null
+  for i in $(seq 1 50); do ct_running || break; sleep 0.1; done
+  if ct_running; then
+    kill -KILL $(ct_pids) 2>/dev/null
+    for i in $(seq 1 20); do ct_running || break; sleep 0.1; done
+  fi
+  unlink "$RUN/conntrackd.lock" 2>/dev/null
+  return 0
+}
+
+ct_start() { # <peer ip>
+  local peer=$1 podip=${GW_POD_IP:-${POD_IP:-0.0.0.0}} dev
+  # conntrackd cannot open its channel without the interface that carries the pod address.
+  dev=$("$IP" -o -4 addr show | awk -v ip="$podip" '$3 == "inet" && index($4, ip "/") == 1 {print $2; exit}')
+  cat > "$CTCONF.new" <<CONF
+General {
+    HashSize 8192
+    HashLimit 65535
+    LogFile off
+    Syslog off
+    LockFile $RUN/conntrackd.lock
+    UNIX { Path $RUN/conntrackd.ctl }
+    Filter From Userspace { Protocol Accept { TCP UDP } }
+}
+Sync {
+    Mode FTFW { }
+    UDP { IPv4_address $podip IPv4_Destination_Address $peer Port 3780${dev:+ Interface $dev} }
+}
+CONF
+  if [ -f "$CTCONF" ] && cmp -s "$CTCONF" "$CTCONF.new" && ct_running; then
+    unlink "$CTCONF.new"
+    return 0
+  fi
+  ct_stop
+  mv "$CTCONF.new" "$CTCONF"
+  "$CONNTRACKD" -d -C "$CTCONF" </dev/null >/dev/null 2>&1 &
+}
+
+# ct_ctl runs a conntrackd control command when the daemon is configured.
+ct_ctl() { [ -f "$CTCONF" ] && "$CONNTRACKD" -C "$CTCONF" "$@" >/dev/null 2>&1; }
+
+become_active() {
+  local spec name cidr
+  while read -r spec; do
+    name=${spec%%=*}; cidr=${spec#*=}
+    # An address that is already there needs no announcement; the operator
+    # re-sends the role every time it finds a member disagreeing with it.
+    had=0
+    "$IP" -o -4 addr show dev "$name" 2>/dev/null | grep -q "inet ${cidr%/*}/" && had=1
+    "$IP" addr replace "$cidr" dev "$name"
+    [ "$had" = 1 ] || ( "$ARPING" -U -c 3 -w 1 -I "$name" "${cidr%/*}" </dev/null >/dev/null 2>&1 & )
+  done < <(segments)
+  while read -r spec; do
+    name=${spec%%=*}
+    if ! { [ -f "$RUN/$name/supervisor.pid" ] && kill -0 "$(cat "$RUN/$name/supervisor.pid")" 2>/dev/null; }; then
+      ( "$DHCPD" "$name" </dev/null >/dev/null 2>&1 & )
+    fi
+  done < <(segments)
+  # The load balancers run on the active member only; gw-lbd adds their VIPs.
+  lbd_running || ( "$LBD" </dev/null >/dev/null 2>&1 & )
+  # Site VPN tunnels run on the active member only, when the Secret is mounted.
+  # gw-ipsecd idles until the Secret has a config in it.
+  [ -d "$IPSEC_DIR" ] && { ipsecd_running || ( "$IPSECD" </dev/null >/dev/null 2>&1 & ); }
+  # Take over the synced connections: commit them to the kernel, then become the sender.
+  ct_ctl -c; ct_ctl -f; ct_ctl -R; ct_ctl -B
+}
+
+ipsecd_running() { [ -f "$RUN/ipsec/gw-ipsecd.pid" ] && kill -0 "$(cat "$RUN/ipsec/gw-ipsecd.pid")" 2>/dev/null; }
+lbd_running() { [ -f "$RUN/lb/gw-lbd.pid" ] && kill -0 "$(cat "$RUN/lb/gw-lbd.pid")" 2>/dev/null; }
+
+# A standby has no supervisors and no segment run directories: gw-health --live
+# fails on a directory whose supervisor is gone.
+become_standby() {
+  local spec name cidr
+  # Shorten the timers of the connections we hand over and ask the new active for its table.
+  ct_ctl -t; ct_ctl -n
+  # gw-lbd stops HAProxy and deletes its rules and VIPs on TERM.
+  lbd_running && kill -TERM "$(cat "$RUN/lb/gw-lbd.pid")" 2>/dev/null
+  # gw-ipsecd ends the tunnels, stops charon and deletes its interfaces on TERM.
+  ipsecd_running && kill -TERM "$(cat "$RUN/ipsec/gw-ipsecd.pid")" 2>/dev/null
+  while read -r spec; do
+    name=${spec%%=*}; cidr=${spec#*=}
+    [ -f "$RUN/$name/supervisor.pid" ] && kill -TERM "$(cat "$RUN/$name/supervisor.pid")" 2>/dev/null
+    "$IP" addr del "$cidr" dev "$name" 2>/dev/null
+    rm -rf -- "${RUN:?}/${name:?}"
+  done < <(segments)
+}
+
+case "$method $path" in
+  "GET /healthz")
+    if out=$("$HEALTH" --ready 2>&1); then reply "200 OK" "ok"; else reply "503 Service Unavailable" "$out"; fi ;;
+  "GET /peer-health?ip="*)
+    peer=${path#/peer-health?ip=}
+    if ! [[ $peer =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then reply "400 Bad Request" "ip must be an IPv4 address"; exit 0; fi
+    if "$PEERPROBE" "$peer" "$STATUS_PORT"; then reply "200 OK" "reachable=true"; else reply "200 OK" "reachable=false"; fi ;;
+  "GET /peer-health"*) reply "400 Bad Request" "ip must be an IPv4 address" ;;
+  "GET /role")
+    reply "200 OK" "role=$(cat "$RUN/role" 2>/dev/null || echo unknown)&epoch=$(cat "$RUN/epoch" 2>/dev/null || echo 0)" ;;
+  "POST /role")
+    role=; epoch=
+    for kv in ${body//&/ }; do
+      case $kv in role=*) role=${kv#role=} ;; epoch=*) epoch=${kv#epoch=} ;; esac
+    done
+    case $role in active|standby) ;; *) reply "400 Bad Request" "role must be active or standby"; exit 0 ;; esac
+    case $epoch in ''|*[!0-9]*) reply "400 Bad Request" "epoch must be a number"; exit 0 ;; esac
+    # An epoch is a small counter. A longer number would overflow the comparison below
+    # and the operator's own counter.
+    if [ "${#epoch}" -gt 12 ]; then reply "400 Bad Request" "epoch is too large"; exit 0; fi
+    seen=$(cat "$RUN/epoch" 2>/dev/null || echo 0)
+    if [ "$epoch" -lt "$seen" ]; then reply "409 Conflict" "epoch $epoch is older than $seen"; exit 0; fi
+    mkdir -p "$RUN"
+    if [ "$role" = active ]; then become_active; else become_standby; fi
+    echo "$role" > "$RUN/role"
+    echo "$epoch" > "$RUN/epoch"
+    reply "200 OK" "$role at epoch $epoch" ;;
+  "POST /peer")
+    peer=
+    for kv in ${body//&/ }; do case $kv in ip=*) peer=${kv#ip=} ;; esac; done
+    if ! [[ $peer =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then reply "400 Bad Request" "ip must be an IPv4 address"; exit 0; fi
+    if [ "${GW_STATESYNC:-off}" != on ]; then reply "200 OK" "state sync is off"; exit 0; fi
+    mkdir -p "$RUN"
+    ct_start "$peer"
+    reply "200 OK" "peer $peer" ;;
+  "GET /leases/"*)
+    ifc=${path#/leases/}
+    [[ $ifc =~ ^net[0-9]+$ ]] || { reply "400 Bad Request" "interface must be netN"; exit 0; }
+    if [ -f "$LEASES/dnsmasq-$ifc.leases" ]; then reply "200 OK" "$(cat "$LEASES/dnsmasq-$ifc.leases")"; else reply "404 Not Found" "no lease file"; fi ;;
+  "POST /leases/"*)
+    ifc=${path#/leases/}
+    [[ $ifc =~ ^net[0-9]+$ ]] || { reply "400 Bad Request" "interface must be netN"; exit 0; }
+    if [ "$(cat "$RUN/role" 2>/dev/null)" != standby ]; then reply "409 Conflict" "only a standby takes a lease file"; exit 0; fi
+    printf '%s\n' "$body" > "$LEASES/.dnsmasq-$ifc.leases.new" && mv "$LEASES/.dnsmasq-$ifc.leases.new" "$LEASES/dnsmasq-$ifc.leases"
+    reply "200 OK" "ok" ;;
+  *) reply "404 Not Found" "not found" ;;
+esac

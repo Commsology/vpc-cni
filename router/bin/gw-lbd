@@ -1,0 +1,523 @@
+#!/usr/bin/python3
+"""Runs the gateway's load balancers on the active member.
+
+    gw-lbd          loop every GW_LB_EVERY seconds until SIGTERM
+    gw-lbd --once   one pass, then exit (tests)
+
+Each pass:
+  1. When /etc/gw-lb or /etc/gw-lb-tls changed: check haproxy.cfg with
+     `haproxy -c`; keep the running config when it is refused, and report why.
+     Start HAProxy (master-worker), or reload it in place with SIGUSR2. An empty
+     haproxy.cfg stops it.
+  2. Add the VIPs lb.json lists to their interfaces (with one gratuitous ARP),
+     and delete the VIPs it no longer lists.
+  3. Check each UDP member: ICMP for a udp monitor, a TCP connect for a tcp one.
+  4. Write table ip gwlb with nft -f: each UDP service DNATs to its up members.
+  5. Write /run/gw/lb/status.json with every member's health.
+SIGTERM (the member became standby) stops HAProxy, deletes the table and the
+VIPs, and exits.
+
+The operator renders the config; this program trusts its shape but not its
+content's effect, so every command it runs takes arguments, never a shell.
+"""
+import csv
+import hashlib
+import io
+import ipaddress
+import json
+import math
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+from functools import reduce
+
+CONF = os.environ.get("GW_LB_DIR", "/etc/gw-lb")
+TLS = os.environ.get("GW_LB_TLS_DIR", "/etc/gw-lb-tls")
+RUN = os.path.join(os.environ.get("GW_RUN_DIR", "/run/gw"), "lb")
+HAPROXY = os.environ.get("GW_HAPROXY", "haproxy")
+NFT = os.environ.get("GW_NFT", "nft")
+IP = os.environ.get("GW_IP", "ip")
+ARPING = os.environ.get("GW_ARPING", "arping")
+PING = os.environ.get("GW_PING", "ping")
+EVERY = float(os.environ.get("GW_LB_EVERY", "5"))
+
+MARK = "0x4c42"         # every load balancer flow
+TPROXY_MARK = "0x4c43"  # packets for HAProxy's transparent sockets
+TPROXY_TABLE = "4243"
+MAX_ENTRIES = 128       # map entries per UDP service (a power of two)
+MAX_REJECTED = 300
+
+# Only the lines the operator writes (pkg/gwlb/render.go), with values of the
+# shapes its checks allow. Namespace editors can write the ConfigMap, and
+# HAProxy has directives that run programs or read files, so anything else is
+# refused and the running config stays.
+_N = r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?"
+_SERVER = "(" + _N + r"|static_[0-9]*)"  # a VM, or the nth static member
+_IP = r"[0-9]{1,3}(\.[0-9]{1,3}){3}"
+_PORT = r"[0-9]{1,5}"
+_ACLS = r"(r[0-9]+_[0-9]+)( r[0-9]+_[0-9]+)*"
+_MINE = r"\{ var\(txn\.lb_rule\) -m int [0-9]+ \}"
+_PATH = r"/[A-Za-z0-9._~/%-]*"
+CFG_LINES = [re.compile("^" + p + "$") for p in [
+    r"", r"global", r"defaults", r"master-worker",
+    r"pidfile /run/gw/lb/haproxy\.pid",
+    r"stats socket /run/gw/lb/haproxy\.sock mode 600 level admin",
+    r"maxconn [0-9]+",
+    r"timeout (connect|client|server|check) [0-9]+s",
+    r"(frontend fe|backend be):" + _N + ":" + _N,
+    r"mode (tcp|http)",
+    r"bind " + _IP + ":" + _PORT + r"( ssl crt /etc/gw-lb-tls/" + _N + "_" + _N + r"\.pem)?",
+    r"acl r[0-9]+_[0-9]+ (req\.hdr\(host\),field\(1,:\) (-m end )?-i \.?[A-Za-z0-9][A-Za-z0-9.-]*|path_beg " + _PATH +
+    r"|hdr_cnt\([A-Za-z0-9-]+\) gt 0|hdr\([A-Za-z0-9-]+\) -m str [A-Za-z0-9._~:/@+=,-]+)",
+    r"http-request set-var\(txn\.lb_rule\) int\([0-9]+\) if !\{ var\(txn\.lb_rule\) -m found \} " + _ACLS,
+    r"http-request deny deny_status 403 if " + _MINE,
+    r"http-request redirect location https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/%?&=-]*)? code [0-9]{3} if " + _MINE,
+    r"use_backend be:" + _N + ":" + _N + " if " + _MINE,
+    r"default_backend be:" + _N + ":" + _N,
+    r"balance (roundrobin|leastconn|source)",
+    r"cookie GWLB insert indirect nocache",
+    r"option httpchk",
+    r"http-check send meth GET uri " + _PATH,
+    r"http-check expect rstatus \^\([0-9\[\]|-]+\)\$",
+    r"source 0\.0\.0\.0 usesrc clientip",
+    r"server " + _SERVER + " " + _IP + ":" + _PORT + r"( weight [0-9]+)? check inter [0-9]+s fall [0-9]+ rise [0-9]+"
+    r"( port [0-9]+)?( check-ssl)?( ssl verify none)?( cookie " + _SERVER + r")?( send-proxy(-v2)?)?( backup)?",
+]]
+
+
+def cfg_allowed(text):
+    """The first line the operator would not write, or None."""
+    for line in text.split("\n"):
+        if not any(p.match(line.strip()) for p in CFG_LINES) or "\r" in line:
+            return line.strip()[:80]
+    return None
+
+
+def lb_json_allowed(doc):
+    """lb.json must have the shape the operator writes: every value goes into
+    a command line or the nft rules."""
+    iface = re.compile(r"^net[0-9]{1,2}$")
+    name = re.compile("^" + _N + "$")
+
+    def ip(a):
+        ipaddress.IPv4Address(a)
+
+    try:
+        for v in doc.get("vips", []):
+            assert iface.match(v["iface"])
+            ipaddress.IPv4Interface(v["address"])
+            assert v["address"].endswith("/32")
+        for s in doc.get("udp", []):
+            assert iface.match(s["iface"]) and name.match(s["lb"]) and name.match(s["pool"])
+            ip(s["address"])
+            assert isinstance(s["public"], bool)
+            assert s["algorithm"] in ("round_robin", "weighted", "source_ip") and s["snat"] in ("automap", "transparent")
+            m = s["monitor"]
+            assert m["type"] in ("udp", "tcp")
+            for k in ("port", "interval", "timeout", "retries"):
+                assert isinstance(m[k], int) and 0 <= m[k] <= 65535
+            assert isinstance(s["port"], int) and 0 < s["port"] <= 65535
+            for mem in s["members"]:
+                assert name.match(mem["name"]) or re.match(r"^static_[0-9]*$", mem["name"])
+                ip(mem["address"])
+                assert isinstance(mem["port"], int) and 0 < mem["port"] <= 65535
+                assert isinstance(mem["weight"], int) and 0 <= mem["weight"] <= 100
+                assert isinstance(mem["backup"], bool)
+    except (AssertionError, KeyError, TypeError, ValueError, AttributeError):
+        return False
+    return True
+
+
+STATE = os.path.join(RUN, "state.json")
+STATUS = os.path.join(RUN, "status.json")
+CFG = os.path.join(RUN, "haproxy.cfg")
+HAPROXY_PID = os.path.join(RUN, "haproxy.master")
+SOCK = os.path.join(RUN, "haproxy.sock")
+
+
+def run(*args, stdin=None):
+    return subprocess.run(list(args), input=stdin, capture_output=True, text=True)
+
+
+def write_atomic(path, text):
+    tmp = path + ".new"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def tree_hash(*dirs):
+    h = hashlib.sha256()
+    for d in dirs:
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            p = os.path.join(d, n)
+            if n.startswith("..") or not os.path.isfile(p):
+                continue  # the kubelet's ..data links point at the same files
+            h.update(n.encode())
+            with open(p, "rb") as f:
+                h.update(f.read())
+    return h.hexdigest()
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, TypeError):
+        return False
+
+
+def haproxy_pid():
+    try:
+        with open(HAPROXY_PID) as f:
+            pid = int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+    return pid if alive(pid) else None
+
+
+def stop_haproxy():
+    pid = haproxy_pid()
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+    for p in (HAPROXY_PID, CFG):
+        if os.path.exists(p):
+            os.unlink(p)
+
+
+def apply_haproxy(state):
+    """Load haproxy.cfg when the config files changed. A refused config leaves
+    the running one in place; the reason goes to status."""
+    digest = tree_hash(CONF, TLS)
+    if digest == state.get("hash") and (haproxy_pid() or not state.get("haproxy")):
+        return
+    state["hash"] = digest
+    try:
+        with open(os.path.join(CONF, "haproxy.cfg")) as f:
+            text = f.read()
+    except OSError:
+        text = ""
+    if not text.strip():
+        stop_haproxy()
+        state["haproxy"], state["rejected_cfg"] = False, ""
+        return
+    bad = cfg_allowed(text)
+    if bad is not None:
+        state["rejected_cfg"] = "haproxy.cfg line not allowed: " + "".join(c for c in bad if c.isprintable())
+        return
+    cand = CFG + ".candidate"
+    write_atomic(cand, text)
+    check = run(HAPROXY, "-c", "-f", cand)
+    if check.returncode != 0:
+        msg = (check.stderr or check.stdout or "haproxy refused the config").strip()
+        state["rejected_cfg"] = "".join(c for c in msg if c.isprintable())[:MAX_REJECTED]
+        os.unlink(cand)
+        return
+    os.replace(cand, CFG)
+    state["rejected_cfg"] = ""
+    state["haproxy"] = True
+    pid = haproxy_pid()
+    if pid:
+        os.kill(pid, signal.SIGUSR2)
+        return
+    proc = subprocess.Popen([HAPROXY, "-W", "-db", "-f", CFG], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    write_atomic(HAPROXY_PID, str(proc.pid))
+
+
+def apply_vips(state, want):
+    have = {(v["iface"], v["address"]) for v in state.get("vips", [])}
+    want = {(v["iface"], v["address"]) for v in want}
+    for iface, addr in sorted(want - have):
+        run(IP, "addr", "replace", addr, "dev", iface)
+        subprocess.Popen([ARPING, "-U", "-c", "3", "-I", iface, addr.split("/")[0]],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for iface, addr in sorted(have - want):
+        run(IP, "addr", "del", addr, "dev", iface)
+    state["vips"] = [{"iface": i, "address": a} for i, a in sorted(want)]
+
+
+def probe(svc, m):
+    mon = svc["monitor"]
+    if mon["type"] == "udp":
+        return run(PING, "-c", "1", "-W", str(mon["timeout"]), m["address"]).returncode == 0
+    try:
+        with socket.create_connection((m["address"], mon["port"] or m["port"]), timeout=mon["timeout"]):
+            return True
+    except OSError:
+        return False
+
+
+def check_udp(state, services):
+    """Count probe results per member. A member is faulted after `retries`
+    failures in a row and ok after `retries` successes; until then it keeps its
+    last state, starting unknown (counted as up)."""
+    old = state.get("udp", {})
+    now = time.time()
+    new = {}
+    for svc in services:
+        for m in svc["members"]:
+            key = "%s|%s|%s:%d" % (svc["id"], m["name"], m["address"], m["port"])
+            h = old.get(key, {"health": "unknown", "ok": 0, "fail": 0, "at": 0})
+            if now - h["at"] >= svc["monitor"]["interval"]:
+                h["at"] = now
+                if probe(svc, m):
+                    h["ok"], h["fail"] = h["ok"] + 1, 0
+                    if h["ok"] >= svc["monitor"]["retries"]:
+                        h["health"] = "ok"
+                else:
+                    h["fail"], h["ok"] = h["fail"] + 1, 0
+                    if h["fail"] >= svc["monitor"]["retries"]:
+                        h["health"] = "faulted"
+            new[key] = h
+    state["udp"] = new
+
+
+def health(state, svc, m):
+    return state["udp"].get("%s|%s|%s:%d" % (svc["id"], m["name"], m["address"], m["port"]), {}).get("health", "unknown")
+
+
+def targets(state, svc):
+    """The members a service sends to: the up primaries with a weight, or the up
+    backups when no primary is up. Weighted services repeat each member by its
+    weight, scaled so the map has at most MAX_ENTRIES entries."""
+    up = lambda m: health(state, svc, m) != "faulted"
+    prim = [m for m in svc["members"] if not m["backup"] and up(m) and (svc["algorithm"] != "weighted" or m["weight"] > 0)]
+    pick = prim or [m for m in svc["members"] if m["backup"] and up(m)]
+    if svc["algorithm"] != "weighted" or not pick:
+        return pick
+    g = reduce(math.gcd, [m["weight"] for m in pick])
+    counts = [m["weight"] // g for m in pick]
+    total = sum(counts)
+    if total > MAX_ENTRIES:
+        counts = [max(1, c * MAX_ENTRIES // total) for c in counts]
+    out = []
+    for m, c in zip(pick, counts):
+        out += [m] * c
+    return out
+
+
+def spread(svc, to):
+    """The DNAT target over the members. The nodes load neither nft_numgen nor
+    nft_hash, and a pod cannot load a module, so the member is picked by the
+    low bits of the client's source port (each new flow), or of its address
+    (source_ip: one client, one member), with only core nf_tables. The map has
+    a power-of-two size; the members, weighted, fill it in turn."""
+    if len(set((m["address"], m["port"]) for m in to)) == 1:
+        return "%s:%d" % (to[0]["address"], to[0]["port"])
+    size = 1
+    while size < len(to) and size < MAX_ENTRIES:
+        size *= 2
+    keys = ["0.0.0.%d" % i for i in range(size)] if svc["algorithm"] == "source_ip" else [str(i) for i in range(size)]
+    elems = ", ".join("%s : %s . %d" % (k, to[i % len(to)]["address"], to[i % len(to)]["port"]) for i, k in enumerate(keys))
+    by = "ip saddr & 0.0.0.%d" % (size - 1) if svc["algorithm"] == "source_ip" else "udp sport & %d" % (size - 1)
+    return "%s map { %s }" % (by, elems)
+
+
+def nft_rules(state, services, transparent_tcp):
+    lines = ["add table ip gwlb", "delete table ip gwlb", "table ip gwlb {"]
+    lines.append("  chain prerouting {\n    type nat hook prerouting priority -110; policy accept;")
+    masq = []
+    for svc in services:
+        # A public service takes only traffic to the floating IP on the uplink.
+        match = "ip daddr %s" % svc["address"]
+        if svc["public"]:
+            match = 'iifname "%s" %s' % (svc["iface"], match)
+        to = targets(state, svc)
+        head = "    %s udp dport %d" % (match, svc["port"])
+        if not to:
+            lines.append(head + " drop")
+            continue
+        lines.append("%s ct mark set %s dnat ip to %s" % (head, MARK, spread(svc, to)))
+        if svc["snat"] == "automap":
+            masq += ["%s . %d" % (m["address"], m["port"]) for m in to]
+    lines.append("  }")
+    lines.append("  chain postrouting {\n    type nat hook postrouting priority 90; policy accept;")
+    if masq:
+        lines.append("    ct mark %s ip daddr . udp dport { %s } masquerade" % (MARK, ", ".join(sorted(set(masq)))))
+    lines.append("  }")
+    if transparent_tcp:
+        lines.append("  chain tproxy {\n    type filter hook prerouting priority -150; policy accept;")
+        lines.append("    meta l4proto tcp socket transparent 1 meta mark set %s accept" % TPROXY_MARK)
+        lines.append("  }")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def apply_tproxy(on):
+    """HAProxy's transparent mode needs the replies from members delivered to
+    its local sockets."""
+    if on:
+        if TPROXY_MARK not in run(IP, "rule", "show").stdout:
+            run(IP, "rule", "add", "fwmark", TPROXY_MARK, "lookup", TPROXY_TABLE)
+        run(IP, "route", "replace", "local", "0.0.0.0/0", "dev", "lo", "table", TPROXY_TABLE)
+    else:
+        run(IP, "rule", "del", "fwmark", TPROXY_MARK, "lookup", TPROXY_TABLE)
+
+
+def haproxy_health():
+    """Server health from HAProxy's stats socket: {(backend, server): (health, addr)}."""
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(2)
+            s.connect(SOCK)
+            s.sendall(b"show stat\n")
+            data = b""
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+    except OSError:
+        return {}
+    text = data.decode(errors="replace").lstrip("# ")
+    out = {}
+    for row in csv.DictReader(io.StringIO(text)):
+        sv = row.get("svname", "")
+        if sv in ("FRONTEND", "BACKEND"):
+            continue
+        st = row.get("status", "")
+        h = "ok" if st.startswith("UP") else "faulted" if st.startswith("DOWN") else "unknown"
+        out[(row.get("pxname", ""), sv)] = (h, row.get("addr", ""))
+    return out
+
+
+def write_status(state, services):
+    lbs = {}
+
+    def pool_of(lb, pool):
+        return lbs.setdefault(lb, {"pools": {}})["pools"].setdefault(pool, [])
+
+    def add(lb, pool, name, addr, port, h):
+        pool_of(lb, pool).append({"name": name, "address": addr, "port": port, "health": h})
+
+    # Every pool the router serves is reported, with no members too: a pool
+    # that picks no VM is loaded, not missing.
+    for svc in services:
+        pool_of(svc["lb"], svc["pool"])
+    try:
+        with open(CFG) as f:
+            for line in f:
+                parts = line.strip().split()
+                if len(parts) == 2 and parts[0] == "backend" and parts[1].count(":") == 2:
+                    _, lb, pool = parts[1].split(":")
+                    pool_of(lb, pool)
+    except OSError:
+        pass
+
+    for svc in services:
+        for m in svc["members"]:
+            add(svc["lb"], svc["pool"], m["name"], m["address"], m["port"], health(state, svc, m))
+    for (px, sv), (h, addr) in sorted(haproxy_health().items()):
+        parts = px.split(":")
+        if len(parts) != 3 or parts[0] != "be":
+            continue
+        host, _, port = addr.rpartition(":")
+        add(parts[1], parts[2], sv, host, int(port) if port.isdigit() else 0, h)
+    rejected = "; ".join(r for r in (state.get(k, "") for k in ("rejected_cfg", "rejected_json", "rejected_nft")) if r)
+    write_atomic(STATUS, json.dumps({"rejected": rejected[:MAX_REJECTED], "lbs": lbs}, sort_keys=True) + "\n")
+
+
+def reap():
+    """Collect children that have exited (HAProxy after a stop, arping), so
+    none stays as a zombie. subprocess.run waits for its own child."""
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if pid == 0:
+            return
+
+
+def one_pass():
+    reap()
+    os.makedirs(RUN, exist_ok=True)
+    state = load_json(STATE, {})
+    doc = load_json(os.path.join(CONF, "lb.json"), {"vips": [], "udp": []})
+    if lb_json_allowed(doc):
+        state["lbjson"], state["rejected_json"] = doc, ""
+    else:
+        state["rejected_json"] = "lb.json refused: a value is not of the shape the operator writes"
+        doc = state.get("lbjson", {"vips": [], "udp": []})
+    services = doc.get("udp", [])
+    # The VIPs first: HAProxy cannot bind an address the interface does not
+    # have. The state is saved at once, so a TERM now still finds them.
+    apply_vips(state, doc.get("vips", []))
+    write_atomic(STATE, json.dumps(state))
+    apply_haproxy(state)
+    check_udp(state, services)
+    transparent = False
+    try:
+        with open(CFG) as f:
+            transparent = "usesrc clientip" in f.read()
+    except OSError:
+        pass
+    if transparent != state.get("tproxy", False):
+        apply_tproxy(transparent)
+        state["tproxy"] = transparent
+    rules = nft_rules(state, services, transparent)
+    if rules != state.get("rules"):
+        res = run(NFT, "-f", "-", stdin=rules)
+        if res.returncode == 0:
+            state["rules"], state["rejected_nft"] = rules, ""
+        else:
+            msg = "nft: " + (res.stderr or "refused the rules").strip()
+            state["rejected_nft"] = "".join(c for c in msg if c.isprintable())[:MAX_REJECTED]
+    write_status(state, services)
+    write_atomic(STATE, json.dumps(state))
+
+
+def stop(*_):
+    state = load_json(STATE, {})
+    stop_haproxy()
+    run(NFT, "delete", "table", "ip", "gwlb")
+    # The saved VIPs, and the ones the config lists, in case a TERM came
+    # before the state was saved: a standby must not answer for a VIP.
+    vips = {(v["iface"], v["address"]) for v in state.get("vips", [])}
+    doc = load_json(os.path.join(CONF, "lb.json"), {})
+    if lb_json_allowed(doc):
+        vips |= {(v["iface"], v["address"]) for v in doc.get("vips", [])}
+    for iface, addr in sorted(vips):
+        run(IP, "addr", "del", addr, "dev", iface)
+    if state.get("tproxy"):
+        apply_tproxy(False)
+    for p in (STATE, STATUS, os.path.join(RUN, "gw-lbd.pid")):
+        if os.path.exists(p):
+            os.unlink(p)
+    sys.exit(0)
+
+
+def main():
+    if "--once" in sys.argv:
+        one_pass()
+        return
+    os.makedirs(RUN, exist_ok=True)
+    write_atomic(os.path.join(RUN, "gw-lbd.pid"), str(os.getpid()))
+    signal.signal(signal.SIGTERM, stop)
+    while True:
+        try:
+            one_pass()
+        except Exception as e:  # one bad pass must not end the service
+            print("gw-lbd: %s" % e, file=sys.stderr)
+        time.sleep(EVERY)
+
+
+if __name__ == "__main__":
+    main()

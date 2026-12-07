@@ -1,0 +1,89 @@
+{{- if and .Values.gatewayScc.enabled .Values.gateway.admissionPolicy.enabled }}
+# The router SCC allows a privileged init container and is granted to the
+# vng-router ServiceAccount of every gateway namespace. Without this policy,
+# anyone who can create pods there could set serviceAccountName: vng-router and
+# get a privileged pod. The operator creates router pods directly (not through
+# a Deployment), so the requesting user is the operator's own service account.
+# The SCC is granted to the operator service account only (gateway-scc
+# ClusterRoleBinding), so the policy also blocks impersonation of vng-router.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-router-pods
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+  # Every pod request on the cluster reaches the API server's admission step, so
+  # the rules below run only for a pod that names the vng-router account, asks
+  # for the router SCC, or is requested by a :vng-router account. Any other pod
+  # skips them, and a fault in them cannot block other teams' pods.
+  matchConditions:
+    - name: router-related
+      expression: >-
+        (has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'vng-router') ||
+        (has(object.metadata.annotations) && 'openshift.io/required-scc' in object.metadata.annotations) ||
+        (request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':vng-router'))
+  variables:
+    - name: routerSCC
+      expression: >-
+        has(object.metadata.annotations) && 'openshift.io/required-scc' in object.metadata.annotations &&
+        object.metadata.annotations['openshift.io/required-scc'] == '{{ .Values.gatewayScc.sccName }}'
+    - name: hostVolumes
+      expression: >-
+        has(object.spec.volumes) ? object.spec.volumes.filter(v, has(v.hostPath)).map(v, v.name) : []
+  validations:
+    - expression: >-
+        object.spec.serviceAccountName != 'vng-router' ||
+        request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ include "rovs-vpc-cni-lite.fullname" . }}'
+      message: "pods using the vng-router service account may only be created by the rovs-vpc-cni-lite operator"
+    - expression: >-
+        object.spec.serviceAccountName != 'vng-router' ||
+        (object.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || c.securityContext.privileged == false) &&
+         (!has(object.spec.initContainers) || object.spec.initContainers.all(c, c.name == 'enable-forwarding' || !has(c.securityContext) || !has(c.securityContext.privileged) || c.securityContext.privileged == false)))
+      message: "only the enable-forwarding init container may be privileged in a pod using the vng-router service account"
+    # Namespace editors can impersonate a ServiceAccount; nobody but the
+    # operator may act as vng-router or ask for the router SCC.
+    - expression: >-
+        !(request.userInfo.username.startsWith('system:serviceaccount:') && request.userInfo.username.endsWith(':vng-router'))
+      message: "the vng-router service account may not create or update pods"
+    - expression: >-
+        !(has(object.metadata.annotations) && 'openshift.io/required-scc' in object.metadata.annotations && object.metadata.annotations['openshift.io/required-scc'] == '{{ .Values.gatewayScc.sccName }}') ||
+        request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ include "rovs-vpc-cni-lite.fullname" . }}'
+      message: "only the rovs-vpc-cni-lite operator may request the router security context constraint"
+    # A pod that uses the router account or the router SCC may run only the router
+    # image the operator is configured with, in every container kind. Without this,
+    # a pod that got the SCC could run any image with it.
+    - expression: >-
+        !(variables.routerSCC || (has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'vng-router')) ||
+        (object.spec.containers.all(c, c.image == '{{ .Values.gateway.image }}') &&
+         (!has(object.spec.initContainers) || object.spec.initContainers.all(c, c.image == '{{ .Values.gateway.image }}')) &&
+         (!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(c, c.image == '{{ .Values.gateway.image }}')))
+      message: "a router pod may run only the configured router image"
+    # The router SCC must allow host directories so the init container can load
+    # the IPsec kernel modules; an SCC cannot name the path, so this does. One
+    # host path, /lib/modules, mounted read-only by enable-forwarding only.
+    - expression: >-
+        !variables.routerSCC ||
+        ((!has(object.spec.volumes) || object.spec.volumes.all(v, !has(v.hostPath) || v.hostPath.path == '/lib/modules')) &&
+         object.spec.containers.all(c, !has(c.volumeMounts) || c.volumeMounts.all(m, !(m.name in variables.hostVolumes))) &&
+         (!has(object.spec.initContainers) || object.spec.initContainers.all(c, !has(c.volumeMounts) || c.volumeMounts.all(m,
+           !(m.name in variables.hostVolumes) || (c.name == 'enable-forwarding' && has(m.readOnly) && m.readOnly)))))
+      message: "a router pod may mount only /lib/modules from the host, read-only, in the enable-forwarding init container"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-router-pods
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "rovs-vpc-cni-lite.fullname" . }}-router-pods
+  validationActions: [Deny]
+{{- end }}

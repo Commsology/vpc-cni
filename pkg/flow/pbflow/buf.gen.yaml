@@ -1,0 +1,16 @@
+# Regenerate from this directory:
+#   go run github.com/bufbuild/buf/cmd/buf@v1.47.2 generate
+# The plugin versions match google.golang.org/protobuf v1.34.2 and
+# google.golang.org/grpc v1.65.0 in go.mod.
+version: v2
+plugins:
+  - local: ["go", "run", "google.golang.org/protobuf/cmd/protoc-gen-go@v1.34.2"]
+    out: .
+    opt:
+      - paths=source_relative
+      - Mflow.proto=github.com/IBM/rovs-vpc-cni-lite/pkg/flow/pbflow;pbflow
+  - local: ["go", "run", "google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1"]
+    out: .
+    opt:
+      - paths=source_relative
+      - Mflow.proto=github.com/IBM/rovs-vpc-cni-lite/pkg/flow/pbflow;pbflow

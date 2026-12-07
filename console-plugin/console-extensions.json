@@ -1,0 +1,373 @@
+[
+  {
+    "type": "console.flag/hookProvider",
+    "properties": {
+      "handler": { "$codeRef": "VPCNetworkingAccessFlag.useVPCNetworkingAccessFlag" }
+    }
+  },
+  {
+    "type": "console.navigation/href",
+    "flags": { "required": ["VPC_NETWORKING_ACCESS"] },
+    "properties": {
+      "id": "vpc-networking",
+      "section": "networking",
+      "name": "IBM VPC Networking",
+      "href": "/vpc-networking"
+    }
+  },
+  {
+    "type": "console.navigation/href",
+    "flags": { "required": ["VPC_NETWORKING_ACCESS"] },
+    "properties": {
+      "id": "vpc-networking-virt",
+      "perspective": "virtualization-perspective",
+      "section": "networking-virt-perspective",
+      "name": "IBM VPC Networking",
+      "href": "/vpc-networking"
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking",
+      "component": { "$codeRef": "VPCDashboard" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/subnets",
+      "component": { "$codeRef": "SubnetsList" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/subnets/:id",
+      "component": { "$codeRef": "SubnetDetail" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/subnets/:id/reserved-ips",
+      "component": { "$codeRef": "ReservedIPs" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/vnis",
+      "component": { "$codeRef": "VNIsList" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/vnis/:id",
+      "component": { "$codeRef": "VNIDetail" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/vlan-attachments",
+      "component": { "$codeRef": "VLANAttachments" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/floating-ips",
+      "component": { "$codeRef": "FloatingIPs" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/tenants",
+      "component": { "$codeRef": "TenantsList" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/tenants/:name",
+      "component": { "$codeRef": "TenantDetail" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/site-vpns",
+      "component": { "$codeRef": "SiteVPNsList" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/sites",
+      "component": { "$codeRef": "SitesPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/site-vpns/:name",
+      "component": { "$codeRef": "SiteVPNDetail" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/firewall",
+      "component": { "$codeRef": "FirewallPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/floating-ips/:id",
+      "component": { "$codeRef": "FloatingIPDetail" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/security-groups",
+      "component": { "$codeRef": "SecurityGroupsList" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/security-groups/:id",
+      "component": { "$codeRef": "SecurityGroupDetail" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/network-acls",
+      "component": { "$codeRef": "NetworkACLsList" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/network-acls/:id",
+      "component": { "$codeRef": "NetworkACLDetail" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/ovn-policies",
+      "component": { "$codeRef": "OVNPoliciesList" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/ovn-policies/~new",
+      "component": { "$codeRef": "OVNPolicyForm" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/ovn-policies/:namespace/:name",
+      "component": { "$codeRef": "OVNPolicyDetail" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/ovn-policies/:namespace/:name/edit",
+      "component": { "$codeRef": "OVNPolicyForm" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/firewall/policies/~new",
+      "component": { "$codeRef": "FirewallPolicyForm" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/firewall/policies/:name/edit",
+      "component": { "$codeRef": "FirewallPolicyForm" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/firewall-groups",
+      "component": { "$codeRef": "FirewallGroups" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/firewall-groups/~new",
+      "component": { "$codeRef": "FirewallGroupForm" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/firewall-groups/:name/edit",
+      "component": { "$codeRef": "FirewallGroupForm" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/load-balancers",
+      "component": { "$codeRef": "LoadBalancersList" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/load-balancers/~new",
+      "component": { "$codeRef": "LoadBalancerForm" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/load-balancers/:name/edit",
+      "component": { "$codeRef": "LoadBalancerForm" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/load-balancers/:name",
+      "component": { "$codeRef": "LoadBalancerDetail" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/topology",
+      "component": { "$codeRef": "Topology" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/networks",
+      "component": { "$codeRef": "NetworksList" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/networks/:name",
+      "component": { "$codeRef": "NetworkDetail" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/pars",
+      "component": { "$codeRef": "PARsListPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/pars/:id",
+      "component": { "$codeRef": "PARDetailPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/observability",
+      "component": { "$codeRef": "ObservabilityPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/network-gateways",
+      "component": { "$codeRef": "NetworkGatewaysListPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/network-gateways/:name",
+      "component": { "$codeRef": "NetworkGatewayDetailPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/networked-vms",
+      "component": { "$codeRef": "NetworkedVMsList" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/networked-vms/~new",
+      "component": { "$codeRef": "NetworkedVMCreate" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/vpc-networking/networked-vms/:namespace/:name",
+      "component": { "$codeRef": "NetworkedVMDetail" }
+    }
+  }
+]

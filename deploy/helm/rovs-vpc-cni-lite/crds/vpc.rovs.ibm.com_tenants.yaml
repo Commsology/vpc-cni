@@ -1,0 +1,382 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: tenants.vpc.rovs.ibm.com
+spec:
+  group: vpc.rovs.ibm.com
+  names:
+    kind: Tenant
+    listKind: TenantList
+    plural: tenants
+    shortNames:
+    - tnt
+    singular: tenant
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Tenant is the Schema for the tenants API. It groups namespaces and limits
+          what they may use and how much.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: TenantSpec defines a set of namespaces with allow lists and
+              quotas.
+            properties:
+              allow:
+                description: Allow lists what the tenant may use.
+                properties:
+                  addressSpace:
+                    description: |-
+                      AddressSpace lists the IPv4 CIDRs the tenant's own networks must sit in.
+                      Two tenants' address spaces may not overlap: the older tenant keeps the
+                      overlapping range and the newer gets a Conflict.
+                    items:
+                      pattern: ^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])/(3[0-2]|[12]?[0-9])$
+                      type: string
+                    maxItems: 64
+                    type: array
+                  floatingIPIDs:
+                    description: FloatingIPIDs are existing floating IPs the tenant
+                      may re-use.
+                    items:
+                      type: string
+                    type: array
+                  networks:
+                    description: Networks are the cluster-wide networks (CUDNs) only
+                      this tenant may use.
+                    items:
+                      type: string
+                    type: array
+                  publicAddressRangeIDs:
+                    description: PublicAddressRangeIDs are existing public address
+                      ranges the tenant may re-use.
+                    items:
+                      type: string
+                    type: array
+                  securityGroupIDs:
+                    description: SecurityGroupIDs are the VPC security groups the
+                      tenant may use.
+                    items:
+                      type: string
+                    type: array
+                  sharedNetworks:
+                    description: SharedNetworks are cluster-wide networks that more
+                      than one tenant may use.
+                    items:
+                      type: string
+                    type: array
+                  subnetIDs:
+                    description: |-
+                      SubnetIDs are VPC subnets a load balancer may be placed on by ID. A
+                      placement by network name needs no entry here; this list is for a subnet
+                      that no network of the tenant owns.
+                    items:
+                      type: string
+                    type: array
+                  vlanRange:
+                    description: |-
+                      VLANRange limits the VLAN IDs of the tenant's own networks. Two tenants'
+                      ranges may not overlap.
+                    properties:
+                      max:
+                        format: int32
+                        maximum: 500
+                        minimum: 1
+                        type: integer
+                      min:
+                        format: int32
+                        maximum: 500
+                        minimum: 1
+                        type: integer
+                    required:
+                    - max
+                    - min
+                    type: object
+                    x-kubernetes-validations:
+                    - message: min must not be above max
+                      rule: self.min <= self.max
+                  vpnGatewayIDs:
+                    description: VPNGatewayIDs are existing VPC VPN gateways a site
+                      VPN may adopt.
+                    items:
+                      type: string
+                    type: array
+                type: object
+              dryRun:
+                description: |-
+                  DryRun makes the Tenant report what it would refuse in status.wouldRefuse
+                  and change nothing.
+                type: boolean
+              members:
+                description: |-
+                  Members are the people and service accounts that use the console for this
+                  tenant. With no members, nobody is linked to the tenant and only platform
+                  admins use the console. Only a platform admin edits a Tenant.
+                items:
+                  description: TenantMember links one user, group or service account
+                    to a tenant.
+                  properties:
+                    kind:
+                      description: Kind is User, Group or ServiceAccount.
+                      enum:
+                      - User
+                      - Group
+                      - ServiceAccount
+                      type: string
+                    name:
+                      description: Name is the user, group or service account name.
+                      minLength: 1
+                      type: string
+                    namespace:
+                      description: Namespace is the service account's namespace. It
+                        is used for ServiceAccount only.
+                      type: string
+                    role:
+                      description: |-
+                        Role is admin (create, change and delete the tenant's own objects) or
+                        viewer (read only).
+                      enum:
+                      - admin
+                      - viewer
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  - role
+                  type: object
+                  x-kubernetes-validations:
+                  - message: a ServiceAccount member needs a namespace
+                    rule: self.kind != 'ServiceAccount' || (has(self.namespace) &&
+                      size(self.namespace) > 0)
+                maxItems: 200
+                type: array
+              namespaces:
+                description: Namespaces are the namespaces this tenant owns.
+                items:
+                  type: string
+                minItems: 1
+                type: array
+              quota:
+                description: Quota caps what the tenant may hold.
+                properties:
+                  floatingIPs:
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  gateways:
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  loadBalancers:
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  networks:
+                    description: Networks caps the networks the tenant makes itself.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  publicAddressRanges:
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  siteVPNs:
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  vms:
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  vnis:
+                    format: int32
+                    minimum: 0
+                    type: integer
+                type: object
+            required:
+            - namespaces
+            type: object
+          status:
+            description: TenantStatus reports what a tenant holds and what it would
+              be refused.
+            properties:
+              conditions:
+                description: Conditions are Ready, Conflict, Overcommitted, OverQuota
+                  and UntaggedResources.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              headroom:
+                description: Headroom is what is left of the shared account limits.
+                properties:
+                  checkedAt:
+                    description: CheckedAt is when the headroom was last read from
+                      the VPC API.
+                    format: date-time
+                    type: string
+                  floatingIPs:
+                    description: |-
+                      FloatingIPs is the number of floating IPs a tenant create may still take
+                      in the cluster's zone. The platform reserve is already subtracted.
+                    format: int32
+                    type: integer
+                  loadBalancers:
+                    description: |-
+                      LoadBalancers is the number of VPC load balancers a tenant create may
+                      still take in the region.
+                    format: int32
+                    type: integer
+                  publicAddressRanges:
+                    description: |-
+                      PublicAddressRanges is the number of public address ranges a tenant
+                      create may still take in the region.
+                    format: int32
+                    type: integer
+                  siteVPNs:
+                    description: |-
+                      SiteVPNs is the number of VPC VPN gateways a tenant create may still take
+                      in the cluster's zone and region, whichever is lower.
+                    format: int32
+                    type: integer
+                type: object
+              untagged:
+                description: Untagged lists resources of this tenant that carry no
+                  tenant tag yet.
+                items:
+                  type: string
+                type: array
+              used:
+                description: Used is what the tenant's namespaces hold now.
+                properties:
+                  floatingIPs:
+                    format: int32
+                    type: integer
+                  gateways:
+                    format: int32
+                    type: integer
+                  loadBalancers:
+                    description: |-
+                      LoadBalancers counts VPC load balancers only. A gateway-engine load
+                      balancer makes no VPC resource and counts zero.
+                    format: int32
+                    type: integer
+                  networks:
+                    description: |-
+                      Networks counts the networks the tenant made itself, from the networks
+                      that carry its tenant label.
+                    format: int32
+                    type: integer
+                  publicAddressRanges:
+                    format: int32
+                    type: integer
+                  siteVPNs:
+                    description: 'SiteVPNs counts VPC VPN gateways: site VPNs run
+                      by the VPC service.'
+                    format: int32
+                    type: integer
+                  vms:
+                    format: int32
+                    type: integer
+                  vnis:
+                    format: int32
+                    type: integer
+                type: object
+              wouldRefuse:
+                description: WouldRefuse lists, in dry run, the objects that would
+                  be refused.
+                items:
+                  type: string
+                type: array
+            type: object
+        type: object
+        x-kubernetes-validations:
+        - message: tenant name must be at most 63 characters
+          rule: size(self.metadata.name) <= 63
+        - message: 'tenant name must not contain two dashes in a row: firewall objects
+            are named <tenant>--<name>'
+          rule: '!self.metadata.name.contains(''--'')'
+    served: true
+    storage: true
+    subresources:
+      status: {}

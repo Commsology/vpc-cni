@@ -1,0 +1,85 @@
+# VPCVirtualMachine — the declarative path for VPC-networked VMs.
+#
+# The VPCVirtualMachine controller owns the full lifecycle:
+#   1. Creates one VirtualNetworkInterface (VNI) per LocalNet entry in
+#      spec.networks, obtaining a MAC address and IP from the VPC API.
+#      (Layer2 entries get a generated MAC and a static IP — no VNI.)
+#   2. Injects the MAC/IP, gateway and DNS resolvers into the KubeVirt
+#      VirtualMachine it generates.
+#   3. Creates and owns the KubeVirt VirtualMachine; deletion of this
+#      VPCVirtualMachine cascades to the VM and its VNIs.
+#
+# This is the only VM-creation path: no admission webhook is involved, so the
+# operator never intercepts or blocks VMs created by other tooling.
+#
+# Works in both cluster modes. On ROVS (clusterMode: rovs) the VNI is
+# additionally attached to the cluster over the containers GraphQL API — there
+# is no VPC VLANAttachment resource. See docs/tutorials/rovs/.
+apiVersion: vpc.rovs.ibm.com/v1alpha1
+kind: VPCVirtualMachine
+metadata:
+  name: my-vm
+  namespace: default
+spec:
+  # networks declares the network attachments for this VM.
+  # One VNI is created per LocalNet entry; the generated KubeVirt VM receives
+  # the MAC/IP for each network injected into its interfaces/networks lists.
+  networks:
+    - name: blue
+      cudnRef: vlan250   # references a ClusterUserDefinedNetwork in the cluster
+      floatingIP: false  # set true to allocate and bind a Floating IP to this VNI
+      # ipConfig is optional for LocalNet (the VPC auto-reserves an IP).
+      # For a Layer2 network it is REQUIRED in static mode, and prefixLength
+      # must be set — there is no VPC subnet to derive it from:
+      #
+      # ipConfig:
+      #   mode: static
+      #   address: "10.99.0.10"
+      #   prefixLength: 24
+      #   gateway: "10.99.0.1"     # e.g. a VPCNetworkGateway on this segment
+
+  # virtualMachineTemplate holds the KubeVirt VirtualMachine **spec** — the
+  # contents of .spec only (runStrategy, dataVolumeTemplates, template).
+  #
+  # Do NOT paste a whole VirtualMachine object with apiVersion/kind/metadata:
+  # this field is used verbatim as the spec, so nesting an object buries
+  # runStrategy one level too deep and KubeVirt rejects the VM with
+  # "RunStrategy must be specified" — an error that points at the wrong thing.
+  # The controller rejects that shape with a clearer message.
+  virtualMachineTemplate:
+    # `running:` was removed in KubeVirt 1.7.x (the version on ROVS).
+    # Use runStrategy: Always to boot, or Halted to create it stopped.
+    runStrategy: Halted
+    template:
+      spec:
+        domain:
+          cpu:
+            cores: 2
+          memory:
+            guest: 2Gi
+          devices:
+            disks:
+              - name: rootdisk
+                disk:
+                  bus: virtio
+              - name: cloudinitdisk
+                disk:
+                  bus: virtio
+        volumes:
+          - name: rootdisk
+            containerDisk:
+              image: quay.io/containerdisks/fedora:latest
+          # A cloudInitNoCloud volume is REQUIRED for the guest to get an
+          # address. LocalNet and Layer2 CUDNs run with ipam Disabled, so there
+          # is no DHCP: the controller writes the IP, default route and DNS
+          # resolvers into this volume's networkData. It only fills a volume
+          # that already exists — omit this and the VM boots with no networking.
+          - name: cloudinitdisk
+            cloudInitNoCloud:
+              userData: |
+                #cloud-config
+                user: fedora
+                ssh_authorized_keys:
+                  - ssh-ed25519 AAAA... your-key
+                chpasswd:
+                  expire: false

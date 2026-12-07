@@ -1,0 +1,37 @@
+{{- if .Values.flowMonitoring.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: flow-collector
+  {{- if .Values.flowMonitoring.auth.enabled }}
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: {{ include "rovs-vpc-cni-lite.flowCollectorServingSecret" . }}
+  {{- end }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ include "rovs-vpc-cni-lite.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: flow-collector
+  ports:
+    # Flow records from the agents.
+    - name: grpc
+      port: 9999
+      targetPort: 9999
+      protocol: TCP
+    # The query API, for the BFF.
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+    {{- if .Values.flowMonitoring.auth.enabled }}
+    # Enrollment: an agent's forwarder gets its certificate here.
+    - name: enroll
+      port: {{ .Values.flowMonitoring.auth.enrollPort }}
+      targetPort: {{ .Values.flowMonitoring.auth.enrollPort }}
+      protocol: TCP
+    {{- end }}
+{{- end }}

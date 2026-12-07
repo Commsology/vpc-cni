@@ -1,0 +1,82 @@
+{{- if .Values.consolePlugin.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-console-plugin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: console-plugin
+spec:
+  replicas: {{ .Values.consolePlugin.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "rovs-vpc-cni-lite.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: console-plugin
+  template:
+    metadata:
+      labels:
+        {{- include "rovs-vpc-cni-lite.labels" . | nindent 8 }}
+        app.kubernetes.io/component: console-plugin
+    spec:
+      automountServiceAccountToken: false
+      {{- if .Values.image.pullSecret }}
+      imagePullSecrets:
+        - name: {{ .Values.image.pullSecret }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: console-plugin
+          image: {{ include "rovs-vpc-cni-lite.image" .Values.consolePlugin.image | quote }}
+          imagePullPolicy: {{ .Values.consolePlugin.image.pullPolicy }}
+          ports:
+            - containerPort: 9443
+              protocol: TCP
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/nginx/ssl
+              readOnly: true
+            - name: nginx-cache
+              mountPath: /var/cache/nginx
+            - name: nginx-run
+              mountPath: /var/run
+            - name: nginx-log
+              mountPath: /var/log/nginx
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.consolePlugin.resources | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 9443
+              scheme: HTTPS
+            initialDelaySeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 9443
+              scheme: HTTPS
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ include "rovs-vpc-cni-lite.fullname" . }}-console-plugin-tls
+        - name: nginx-cache
+          emptyDir: {}
+        - name: nginx-run
+          emptyDir: {}
+        - name: nginx-log
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

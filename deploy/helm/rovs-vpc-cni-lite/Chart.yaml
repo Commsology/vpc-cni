@@ -1,0 +1,6 @@
+apiVersion: v2
+name: rovs-vpc-cni-lite
+description: Lite VPC CNI operator for ROVS/RYO bare metal clusters
+version: 0.1.0
+appVersion: "0.1.0"
+type: application

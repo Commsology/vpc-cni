@@ -1,0 +1,327 @@
+clusterID: ""
+clusterMode: "unmanaged"
+vpc:
+  id: ""
+  zone: ""
+  region: ""
+  resourceGroupID: ""
+  # Comma-separated resolver addresses injected into LocalNet VM guests
+  # (they get no DHCP). Empty = read the VPC's own advertised resolvers,
+  # which is correct for both default and DNS Services private DNS.
+  dnsServers: ""
+  # Optional operator-level default public gateway ID attached to new LocalNet
+  # subnets for outbound internet egress. Empty = no PGW (per-CUDN
+  # vpc.rovs.ibm.com/public-gateway-id annotation can still set one).
+  publicGatewayID: ""
+  # Shared VPC account limits, which the operator cannot read from the API.
+  # Tenant creates are refused when they would pass the limit minus the platform
+  # reserve; platform namespaces may use the reserve. The operator counts only
+  # the addresses its service ID can see (its own resource group), so use the
+  # reserve to cover addresses other teams hold in other resource groups.
+  accountLimits:
+    floatingIPsPerZone: 40
+    publicAddressRangesPerRegion: 5
+    loadBalancersPerRegion: 50
+    siteVPNsPerZone: 3
+    siteVPNsPerRegion: 9
+    platformReservePercent: 10
+image:
+  repository: image-registry.openshift-image-registry.svc:5000/rovs-vpc-cni-lite/vpc-cni-lite
+  tag: latest
+  # Set to pin the image by digest (sha256:...); it wins over tag.
+  digest: ""
+  pullPolicy: Always
+credentials:
+  secretName: rovs-vpc-cni-lite-credentials
+  apiKeyField: IBMCLOUD_API_KEY
+nncp:
+  enabled: false
+  bridgeName: br-localnet
+  secondaryNIC: ""
+# The VPCNetworkGateway router pod needs a privileged init container and
+# NET_ADMIN/NET_RAW/NET_BIND_SERVICE. When enabled, the chart ships the
+# rovs-vpc-cni-lite-router SCC and a ClusterRole granting use of
+# gatewayScc.sccName and the operator binds it to a dedicated "vng-router"
+# ServiceAccount in each gateway's namespace. Disable only if you grant SCC
+# access to gateway namespaces yourself.
+# Router image for every gateway pod, pinned by digest (required; no default).
+# imagePullFromReleaseNamespace lets the router pods of every gateway namespace
+# pull it when it lives in this release namespace's internal registry: the
+# operator grants the account a router pod runs as, per namespace, and removes
+# the grant with the namespace's last gateway. The image holds no secrets.
+gateway:
+  image: ""
+  imagePullFromReleaseNamespace: true
+  # Only the operator may create pods that run as vng-router (which can use the
+  # privileged router SCC), and the operator may write only gateways' IPsec
+  # config Secrets.
+  admissionPolicy:
+    enabled: true
+# Only the operator may create, change or delete the MultiNetworkPolicies the
+# distributed firewall generates (marked vpc.rovs.ibm.com/managed-by=firewall),
+# so namespace editors cannot weaken the firewall. Other MultiNetworkPolicies
+# are not affected.
+firewall:
+  admissionPolicy:
+    enabled: true
+# This cluster's site name in a prod and DR pair (multi-site). A VPCSite whose
+# spec.name differs is refused. Empty: the operator refuses every VPCSite.
+site:
+  name: ""
+# Lets the two sites of a pair see each other's state through IBM Cloud Object
+# Storage, so a site that is Active at a lower epoch than a live peer acts as
+# Standby by itself. It stays Standby until a fresh signed beat shows the peer
+# Standby or at a lower epoch (or someone changes the VPCSite). It never makes a
+# site live on its own, and a bucket error never ends a demotion. Off by
+# default. See tutorial 13.
+siteHeartbeat:
+  enabled: false
+  # The other site's name (its VPCSite spec.name).
+  peerName: ""
+  # The https endpoint, this site's own bucket (the only one it writes) and the
+  # other site's bucket (it only reads). Two buckets, so one site's key cannot
+  # write the other site's beat.
+  endpoint: ""
+  bucket: ""
+  peerBucket: ""
+  # The other site's Ed25519 public key, base64. Not secret.
+  peerPublicKey: ""
+  # How often a site writes its beat and reads the peer's, and how old a beat
+  # may be and still count. The TTL must be longer than the interval.
+  intervalSeconds: 30
+  ttlSeconds: 120
+  # A Secret in the operator namespace with this site's own keys.
+  secretName: site-heartbeat
+  apiKeyField: apiKey
+  signingKeyField: signingKey
+# Routing tables a VPCSiteVPN may name in routingTableID. A spec that names none
+# uses the VPC's default table. An empty list lets a spec name no other table.
+siteVpn:
+  allowedRoutingTableIDs: []
+  # Refuses a VPCSiteVPN that names a key Secret the requester may not read.
+  admissionPolicy:
+    enabled: true
+# Secrets Manager instances (instance CRNs) whose certificates an https listener
+# of a VPCLoadBalancer may use. An empty list refuses https on VPC load balancers,
+# so one team cannot serve another team's certificate.
+loadBalancer:
+  allowedSecretsManagerInstances: []
+  # Address ranges any namespace may use as static pool members (appliances).
+  # Without them a static member must be in a network the namespace may use.
+  staticMemberCIDRs: []
+# DNS Services private zones a gateway may publish VM names to, as
+# "<instance GUID>/<zone ID>". A gateway spec is editable by tenants, so only
+# this list decides; an empty list refuses spec.dns.publish everywhere.
+dnsPublish:
+  allow: []
+# Tenant members. When enabled, the operator makes the Roles and bindings that
+# let a Tenant's members use the console (spec.members). Off by default: the
+# operator then holds no right to write access objects.
+tenantAccess:
+  enabled: false
+# Tenant firewall writes. When enabled, the BFF writes a tenant's firewall
+# groups and policies with its own account after it checks the caller, and an
+# admission policy limits that account to objects that carry a tenant. Off by
+# default: the BFF then holds no write right on either kind.
+tenantFirewall:
+  enabled: false
+gatewayScc:
+  enabled: true
+  sccName: rovs-vpc-cni-lite-router
+# Two operator replicas on different workers: gateway high availability fails over
+# through the operator, so a failed worker must not take the only operator with it.
+# Set replicas: 1 and operatorAntiAffinity: false for a one-node cluster.
+replicas: 2
+operatorAntiAffinity: true
+# PodDisruptionBudget (minAvailable 1) for the operator, rendered only when replicas >= 2.
+operatorPodDisruptionBudget: true
+# Operator leader election. A gateway fails over only while an operator leads, so
+# when the worker holding the lease is hard reset the lease length is part of the
+# failover time. Keep leaseDuration > renewDeadline > 1.2 x retryPeriod; the
+# operator refuses to start otherwise. Defaults suit a 20 s external failover goal.
+leaderElection:
+  leaseDuration: 8s
+  renewDeadline: 5s
+  retryPeriod: 1s
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {cpu: 500m, memory: 512Mi}
+
+bff:
+  enabled: true
+  image:
+    repository: image-registry.openshift-image-registry.svc:5000/rovs-vpc-cni-lite/vpc-cni-lite-bff
+    tag: latest
+    # Set to pin the image by digest (sha256:...); it wins over tag.
+    digest: ""
+    pullPolicy: Always
+  replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+  thanos:
+    enabled: true
+    url: https://thanos-querier.openshift-monitoring.svc:9091
+  # A trace to an address outside the VPC reads the Transit Gateway that a
+  # VPCSite link names (its connections, prefix filters and a route report) and
+  # says whether the gateway's prefix filters let the packet through. Off by
+  # default. The BFF uses the same API key as the operator, so that key's
+  # service ID needs a Viewer grant on the gateway
+  # (docs/tutorials/rovs/00-prerequisites.md, item d).
+  # Without the grant the trace still runs: the hop says no permission.
+  transitGateway:
+    enabled: false
+
+consolePlugin:
+  enabled: true
+  image:
+    repository: image-registry.openshift-image-registry.svc:5000/rovs-vpc-cni-lite/vpc-cni-lite-console-plugin
+    tag: latest
+    # Set to pin the image by digest (sha256:...); it wins over tag.
+    digest: ""
+    pullPolicy: Always
+  replicas: 1
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 200m, memory: 128Mi}
+
+# Flow monitoring: an eBPF agent on every worker counts every packet of VM
+# traffic (no sampling) and sends flow records to one collector, which keeps 7
+# days of per-minute rows for the console. Off by default.
+# Router metrics for the console's gateway health panel. A gateway exports them
+# when its spec.metrics.enabled is set; the PodMonitor lets the user workload
+# monitoring stack scrape them. Off by default: it needs that stack.
+# Traffic capture: an admin records the packet headers (first 128 bytes of each
+# packet, never payloads) of one VM for at most an hour, in the console. It adds
+# an ephemeral container to the VM's virt-launcher pod, as the admin. Off by
+# default; when on, the console admin role may patch pods/ephemeralcontainers
+# and read pod logs, and an admission policy limits what such a container may be.
+capture:
+  enabled: false
+  # Image with tcpdump; empty = the router image (gateway.image).
+  image: ""
+
+# Real test packet for a trace. An admin chooses "Send one real test packet" on
+# a trace from a VM behind a gateway; the console's service account runs one ping
+# or one TCP connect in that gateway's router pod, once, at most one every 5
+# seconds and 30 an hour, and the answer is shown next to the rules-based
+# verdict. Off by default. When on, the console admin role gets the
+# traceprobe right, the BFF's account gets get/create on pods/exec (cluster-wide,
+# because RBAC cannot narrow it to one pod label), and the admission policy
+# <release>-traceprobe lets that account exec only the two fixed commands, in a
+# container named gateway. Needs a router image with ping and nc (the shipped
+# one has both).
+traceflow:
+  probe:
+    enabled: false
+
+# With podMonitor.enabled the operator makes a PodMonitor in the namespace of
+# each gateway that sets spec.metrics.enabled (user workload monitoring scrapes
+# only a PodMonitor's own namespace). Needs user workload monitoring.
+gatewayMetrics:
+  podMonitor:
+    enabled: false
+    interval: 30s
+
+# Lets the monitoring stack scrape the operator's own metrics. Off by default.
+# Needs the ServiceMonitor kind (user workload monitoring on OpenShift).
+operatorMetrics:
+  scrape:
+    enabled: false
+    interval: 30s
+
+# Alert rules (a PrometheusRule). Off by default; needs the monitoring stack.
+alerts:
+  enabled: false
+  # Share of the connection table in use that raises a warning, and a critical alert.
+  conntrackWarnRatio: 0.8
+  conntrackCriticalRatio: 0.95
+  # Interface errors plus drops per second, over 10 minutes, that raise a warning.
+  interfaceErrorsPerSecond: 0
+  # Saved traces that re-run on a schedule and alert when a path becomes blocked.
+  # Needs alerts.enabled for the alert rules. Runs the BFF image under its own
+  # read-only service account. Each trace: {name, src, dst, proto, port}; src and
+  # dst are "namespace/vm", "namespace/vm/interface" or one address; proto is
+  # tcp, udp or icmp (port is required for tcp and udp). A trace is judged from
+  # the rules; no packet is sent.
+  scheduledTraces:
+    enabled: false
+    interval: 5m
+    traces: []
+
+flowMonitoring:
+  enabled: false
+  # CIDRs. A flow is dropped in the kernel when BOTH ends are inside them (pod,
+  # service, worker and OVN internal ranges), so cluster-internal traffic is
+  # never sent to the collector. At most 14 ranges (the agent's kernel filter
+  # holds 16 entries, two of which are the default accepts). Empty = keep every flow.
+  internalRanges: []
+  agent:
+    # netobserv-ebpf-agent v2.0.1-community (multi-arch index), resolved from
+    # quay.io on 2026-10-29; the tag was pushed 2026-09-30.
+    image: quay.io/netobserv/netobserv-ebpf-agent@sha256:8f84456fd7cfd0b46f45885e3efc645911b42c390c40c5c5f3d7938e8aa903eb
+    # Flows the agent holds between two exports (every 5 s). Past it a new
+    # flow is dropped; the console then warns for that worker.
+    cacheMaxFlows: 100000
+    # Port on each worker's own address where the agent serves its counters;
+    # the collector reads its dropped-flow count there. It must be free on
+    # the workers (host network).
+    metricsPort: 9400
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {cpu: "1", memory: 512Mi}
+  collector:
+    # Volume for the 7-day store. Give it in Mi, Gi or Ti; the collector keeps
+    # the store under 9/10 of it and drops the oldest hour first when full.
+    storage: 10Gi
+    storageClassName: ""    # "" = default class
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {cpu: "1", memory: 1Gi}
+  # Agents prove which worker they run on: a forwarder next to each agent
+  # enrolls with the collector using a projected service account token and
+  # sends the records over mutual TLS (see the flow agent authentication design). Off = the collector trusts
+  # the sender's address (ruling 30), which lets root on one worker report as another.
+  auth:
+    enabled: false
+    # Loopback port on each worker where the agent sends to its forwarder.
+    forwarderPort: 9997
+    # Port on the collector for enrollment (HTTPS).
+    enrollPort: 9998
+    # Life of an agent certificate; the forwarder renews at half of it.
+    certTTL: 24h
+  # Optional copy of every per-minute row to IBM Cloud Logs.
+  cloudLogs:
+    enabled: false
+    endpoint: ""            # https://<instance>.ingress.<region>.logs.cloud.ibm.com
+    apiKeySecret: ""        # Secret in the release namespace, key "apikey"
+  # Optional copy of every per-minute row to Splunk, IBM QRadar or an IPFIX
+  # collector. All off by default. Each target gets its own queue, so one slow
+  # target never holds up another. Delivery is at least once.
+  export:
+    # Name the firewall rule that decides each row ("policy/rule", "default
+    # deny"). The collector then reads the firewall policies, groups, VMs and
+    # networks, read-only, the same objects the console's firewall page reads.
+    firewallRule: false
+    # Hostname in the syslog header; QRadar routes events by it. Default: the release name.
+    host: ""
+    # Secret in the release namespace, key "ca.crt", that signs the targets'
+    # certificates: for splunk (https) and for the tls protocol. Empty = system roots.
+    caSecret: ""
+    splunk:
+      enabled: false
+      url: ""               # https://<host>:8088 (HTTP Event Collector)
+      tokenSecret: ""       # Secret in the release namespace, key "token" (the HEC token)
+      index: ""
+      sourceType: "rovs:flow"
+    qradar:                 # LEEF 2.0 lines over syslog
+      enabled: false
+      address: ""           # host:port of the log source
+      protocol: tcp         # tcp, udp or tls
+    ipfix:                  # IPFIX (RFC 7011), two records per row, one for each direction
+      enabled: false
+      address: ""           # host:port of the collector
+      protocol: tcp         # tcp, udp or tls
+      # Private enterprise number for the rule elements (IANA has none for a
+      # firewall rule). 32473 is the documentation number; use your own.
+      enterprise: 32473

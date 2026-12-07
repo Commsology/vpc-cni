@@ -1,0 +1,109 @@
+{{- if .Values.flowMonitoring.enabled }}
+# The flow collector names VMs from their VM instances and VPCVirtualMachines,
+# maps agents to nodes, and tracks which nodes have a Ready agent. All read-only.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["kubevirt.io"]
+    resources: ["virtualmachineinstances"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["vpc.rovs.ibm.com"]
+    resources: ["vpcvirtualmachines"]
+    verbs: ["list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list", "watch"]
+  {{- if .Values.flowMonitoring.export.firewallRule }}
+  # Naming the firewall rule that decides a row needs what the console's
+  # firewall page reads: the policies and groups, the VMs, their launcher pods
+  # and the networks. Read-only.
+  - apiGroups: ["vpc.rovs.ibm.com"]
+    resources: ["firewallpolicies", "workloadgroups"]
+    verbs: ["list"]
+  - apiGroups: ["kubevirt.io"]
+    resources: ["virtualmachines"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods", "namespaces"]
+    verbs: ["list"]
+  - apiGroups: ["k8s.ovn.org"]
+    resources: ["userdefinednetworks", "clusteruserdefinednetworks"]
+    verbs: ["list"]
+  - apiGroups: ["k8s.cni.cncf.io"]
+    resources: ["ipamclaims"]
+    verbs: ["list"]
+  {{- end }}
+  {{- if .Values.flowMonitoring.auth.enabled }}
+  # Enrollment asks the cluster who an agent's token belongs to.
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# The agent pods, in this namespace only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "watch"]
+  {{- if .Values.flowMonitoring.auth.enabled }}
+  # Enrollment confirms the agent pod; the collector keeps its CA in one named
+  # Secret that the chart creates, so it has no right to create Secrets.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ include "rovs-vpc-cni-lite.flowCollectorCASecret" . | quote }}]
+    verbs: ["get", "update"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

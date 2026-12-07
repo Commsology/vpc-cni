@@ -1,0 +1,19 @@
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  name: vm-production-network
+  annotations:
+    # ── Required: VPC configuration ──
+    vpc.rovs.ibm.com/zone: "us-south-1"
+    vpc.rovs.ibm.com/cidr: "10.240.64.0/24"
+    vpc.rovs.ibm.com/vpc-id: "r006-abc123-def456-ghi789"
+    vpc.rovs.ibm.com/vlan-id: "100"
+    vpc.rovs.ibm.com/security-group-ids: "r006-sg-web-tier,r006-sg-mgmt"
+    vpc.rovs.ibm.com/acl-id: "r006-acl-production"
+    # ── Optional ──
+    # Public gateway for outbound internet egress from VMs on this network.
+    # Overrides the operator-level VPC_PUBLIC_GATEWAY_ID default; omit to use it
+    # (or to have no PGW if the operator sets none).
+    # vpc.rovs.ibm.com/public-gateway-id: "r006-pgw-abc123"
+spec:
+  topology: LocalNet

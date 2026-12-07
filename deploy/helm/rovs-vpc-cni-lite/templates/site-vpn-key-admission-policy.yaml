@@ -1,0 +1,80 @@
+{{- if .Values.siteVpn.admissionPolicy.enabled }}
+{{- $limit := 28 }}
+# A VPCSiteVPN names the Secrets that hold each connection's key or certificate
+# (pskRef, certRef and the CA in peerCARef), and the operator reads those Secrets with
+# its own account. Without this policy, anyone who can create a VPCSiteVPN could name
+# a Secret they may not read and have the operator use its value for a peer they
+# chose. The policy asks the API server whether the requester may get each named
+# Secret. A connection that an UPDATE leaves as it was (same name, Secret references,
+# peer identity and peer) is not checked again, so a requester who cannot read the
+# Secrets can still edit the rest of the VPN. A new connection, or one that gets a
+# new peer or a new Secret, is checked: otherwise it could reuse a reference that is
+# already in the object. The BFF acts with its own account and checks the console
+# user before it writes, so it is exempt here.
+#
+# Each check is costly: the API server allows 2 per expression and 28 per request.
+# So the policy lists the distinct Secret names that need checking, checks each one
+# once, 2 per validation, and refuses a change that names more than {{ $limit }}.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-site-vpn-keys
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["vpc.rovs.ibm.com"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["vpcsitevpns"]
+  variables:
+    # The connections to check: every one that is not an unchanged old connection.
+    # None for the BFF.
+    - name: changed
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ include "rovs-vpc-cni-lite.fullname" . }}-bff' ? [] :
+        object.spec.connections.filter(c, !(oldObject != null && oldObject.spec.connections.exists(o,
+          o.name == c.name &&
+          o.?pskRef.?name.orValue('') == c.?pskRef.?name.orValue('') &&
+          o.?pskRef.?key.orValue('') == c.?pskRef.?key.orValue('') &&
+          o.?certRef.orValue('') == c.?certRef.orValue('') &&
+          o.?peerID.orValue('') == c.?peerID.orValue('') &&
+          o.?peerCARef.orValue('') == c.?peerCARef.orValue('') &&
+          o.peerAddress == c.peerAddress && o.peerNetworks == c.peerNetworks)))
+    # Every Secret name those connections reference, with repeats.
+    - name: names
+      expression: >-
+        variables.changed.filter(c, has(c.pskRef)).map(c, c.pskRef.name) +
+        variables.changed.filter(c, has(c.certRef)).map(c, c.certRef) +
+        variables.changed.filter(c, has(c.peerCARef)).map(c, c.peerCARef)
+    # The same names, each once. 150 is the most a VPN can name: 50 connections
+    # with 3 references each.
+    - name: secrets
+      expression: >-
+        {{ until 150 | toJson }}.filter(i, i < size(variables.names) && variables.names.indexOf(variables.names[i]) == i).map(i, variables.names[i])
+  validations:
+    - expression: size(variables.secrets) <= {{ $limit }}
+      messageExpression: >-
+        'this change names ' + string(size(variables.secrets)) + ' Secrets that must be checked; at most {{ $limit }} per change — keep several keys in one Secret (pskRef has a key field) or apply the change in steps'
+    {{- range $i := until (div $limit 2 | int) }}
+    {{- $a := mul $i 2 }}
+    {{- $b := add $a 1 }}
+    - expression: >-
+        size(variables.secrets) > {{ $limit }} ||
+        ((size(variables.secrets) <= {{ $a }} || authorizer.group('').resource('secrets').namespace(object.metadata.namespace).name(variables.secrets[{{ $a }}]).check('get').allowed()) &&
+         (size(variables.secrets) <= {{ $b }} || authorizer.group('').resource('secrets').namespace(object.metadata.namespace).name(variables.secrets[{{ $b }}]).check('get').allowed()))
+      message: "you may not read a Secret this VPN names (pskRef, certRef or peerCARef), so it cannot be used by a VPN"
+    {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-site-vpn-keys
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "rovs-vpc-cni-lite.fullname" . }}-site-vpn-keys
+  validationActions: [Deny]
+{{- end }}

@@ -1,0 +1,262 @@
+{{- if .Values.flowMonitoring.enabled }}
+{{- $cl := .Values.flowMonitoring.cloudLogs }}
+{{- if $cl.enabled }}
+{{- if not $cl.endpoint }}
+{{- fail "flowMonitoring.cloudLogs.enabled is true but flowMonitoring.cloudLogs.endpoint is empty: set it to https://<instance>.ingress.<region>.logs.cloud.ibm.com" }}
+{{- end }}
+{{- if not (hasPrefix "https://" $cl.endpoint) }}
+{{- fail (printf "flowMonitoring.cloudLogs.endpoint must start with https://, got %q" $cl.endpoint) }}
+{{- end }}
+{{- if not $cl.apiKeySecret }}
+{{- fail "flowMonitoring.cloudLogs.enabled is true but flowMonitoring.cloudLogs.apiKeySecret is empty: name a Secret in the release namespace that holds the API key under key apikey" }}
+{{- end }}
+{{- end }}
+{{- $ex := .Values.flowMonitoring.export }}
+{{- $protos := list "tcp" "udp" "tls" }}
+{{- if $ex.splunk.enabled }}
+{{- if not $ex.splunk.url }}
+{{- fail "flowMonitoring.export.splunk.enabled is true but flowMonitoring.export.splunk.url is empty: set it to https://<host>:8088" }}
+{{- end }}
+{{- if not (hasPrefix "https://" $ex.splunk.url) }}
+{{- fail (printf "flowMonitoring.export.splunk.url must start with https://, got %q" $ex.splunk.url) }}
+{{- end }}
+{{- if not $ex.splunk.tokenSecret }}
+{{- fail "flowMonitoring.export.splunk.enabled is true but flowMonitoring.export.splunk.tokenSecret is empty: name a Secret in the release namespace that holds the HEC token under key token" }}
+{{- end }}
+{{- end }}
+{{- range $name := list "qradar" "ipfix" }}
+{{- $t := index $ex $name }}
+{{- if $t.enabled }}
+{{- if not $t.address }}
+{{- fail (printf "flowMonitoring.export.%s.enabled is true but flowMonitoring.export.%s.address is empty: set it to host:port" $name $name) }}
+{{- end }}
+{{- if not (has $t.protocol $protos) }}
+{{- fail (printf "flowMonitoring.export.%s.protocol must be tcp, udp or tls, got %q" $name $t.protocol) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and $ex.firewallRule (not (or $ex.splunk.enabled $ex.qradar.enabled $ex.ipfix.enabled)) }}
+{{- fail "flowMonitoring.export.firewallRule is true but no export target is enabled: enable splunk, qradar or ipfix" }}
+{{- end }}
+# The flow collector: receives the agents' flow records, names each flow's VM,
+# keeps 7 days of per-minute rows on its volume and serves them to the BFF.
+# It is the BFF image with another command. One replica, replaced (not rolled)
+# on change, because only one pod may write the volume.
+# The pod's user and fsGroup come from the namespace range through the
+# restricted-v2 SCC; the fsGroup makes the volume writable.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: flow-collector
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "rovs-vpc-cni-lite.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: flow-collector
+  template:
+    metadata:
+      labels:
+        {{- include "rovs-vpc-cni-lite.labels" . | nindent 8 }}
+        app.kubernetes.io/component: flow-collector
+    spec:
+      serviceAccountName: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+      {{- if .Values.image.pullSecret }}
+      imagePullSecrets:
+        - name: {{ .Values.image.pullSecret }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: flow-collector
+          image: {{ include "rovs-vpc-cni-lite.image" .Values.bff.image | quote }}
+          imagePullPolicy: {{ .Values.bff.image.pullPolicy }}
+          command: ["/flowcollector"]
+          ports:
+            - name: grpc
+              containerPort: 9999
+              protocol: TCP
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            {{- if .Values.flowMonitoring.auth.enabled }}
+            - name: enroll
+              containerPort: {{ .Values.flowMonitoring.auth.enrollPort }}
+              protocol: TCP
+            {{- end }}
+          env:
+            - name: STORE_DIR
+              value: /data
+            - name: STORE_MAX_BYTES
+              value: {{ include "rovs-vpc-cni-lite.flowStoreMaxBytes" . | quote }}
+            - name: AGENT_LABEL_SELECTOR
+              value: app.kubernetes.io/component=flow-agent
+            - name: AGENT_NAMESPACE
+              value: {{ .Release.Namespace }}
+            - name: INTERNAL_RANGES
+              value: {{ join "," (uniq .Values.flowMonitoring.internalRanges) | quote }}
+            - name: AGENT_METRICS_PORT
+              value: {{ .Values.flowMonitoring.agent.metricsPort | int | quote }}
+            - name: FLOW_API_TOKEN_FILE
+              value: {{ include "rovs-vpc-cni-lite.flowTokenDir" . }}/token
+            {{- if .Values.flowMonitoring.auth.enabled }}
+            # Agents must present a certificate this collector signed.
+            - name: FLOW_AUTH
+              value: mtls
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: FLOW_CA_SECRET
+              value: {{ include "rovs-vpc-cni-lite.flowCollectorCASecret" . }}
+            - name: FLOW_AGENT_SERVICEACCOUNT
+              value: {{ include "rovs-vpc-cni-lite.flowAgentName" . }}
+            - name: FLOW_SERVING_CERT_DIR
+              value: /tls/serving
+            - name: FLOW_CERT_TTL
+              value: {{ .Values.flowMonitoring.auth.certTTL | quote }}
+            {{- end }}
+            {{- if $cl.enabled }}
+            - name: CLOUD_LOGS_ENDPOINT
+              value: {{ $cl.endpoint | quote }}
+            - name: CLOUD_LOGS_KEY_FILE
+              value: /etc/cloud-logs/apikey
+            {{- end }}
+            {{- if $ex.firewallRule }}
+            - name: EXPORT_FIREWALL_RULE
+              value: "true"
+            {{- end }}
+            {{- if or $ex.splunk.enabled $ex.qradar.enabled $ex.ipfix.enabled }}
+            - name: EXPORT_HOST
+              value: {{ default .Release.Name $ex.host | quote }}
+            {{- end }}
+            {{- if $ex.caSecret }}
+            - name: EXPORT_CA_FILE
+              value: /etc/flow-export/ca/ca.crt
+            {{- end }}
+            {{- if $ex.splunk.enabled }}
+            - name: EXPORT_SPLUNK_URL
+              value: {{ $ex.splunk.url | quote }}
+            - name: EXPORT_SPLUNK_TOKEN_FILE
+              value: /etc/flow-export/splunk/token
+            {{- if $ex.splunk.index }}
+            - name: EXPORT_SPLUNK_INDEX
+              value: {{ $ex.splunk.index | quote }}
+            {{- end }}
+            {{- if $ex.splunk.sourceType }}
+            - name: EXPORT_SPLUNK_SOURCETYPE
+              value: {{ $ex.splunk.sourceType | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if $ex.qradar.enabled }}
+            - name: EXPORT_QRADAR_ADDR
+              value: {{ $ex.qradar.address | quote }}
+            - name: EXPORT_QRADAR_PROTOCOL
+              value: {{ $ex.qradar.protocol | quote }}
+            {{- end }}
+            {{- if $ex.ipfix.enabled }}
+            - name: EXPORT_IPFIX_ADDR
+              value: {{ $ex.ipfix.address | quote }}
+            - name: EXPORT_IPFIX_PROTOCOL
+              value: {{ $ex.ipfix.protocol | quote }}
+            - name: EXPORT_IPFIX_ENTERPRISE
+              value: {{ $ex.ipfix.enterprise | int | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.flowMonitoring.collector.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: flow-api-token
+              mountPath: {{ include "rovs-vpc-cni-lite.flowTokenDir" . }}
+              readOnly: true
+            {{- if .Values.flowMonitoring.auth.enabled }}
+            - name: serving-cert
+              mountPath: /tls/serving
+              readOnly: true
+            {{- end }}
+            {{- if $cl.enabled }}
+            - name: cloud-logs-key
+              mountPath: /etc/cloud-logs
+              readOnly: true
+            {{- end }}
+            {{- if $ex.splunk.enabled }}
+            - name: export-splunk-token
+              mountPath: /etc/flow-export/splunk
+              readOnly: true
+            {{- end }}
+            {{- if $ex.caSecret }}
+            - name: export-ca
+              mountPath: /etc/flow-export/ca
+              readOnly: true
+            {{- end }}
+          # The API opens only after the store is checked and three watches have
+          # synced (up to 2 minutes each): allow 7 minutes before liveness counts.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+            failureThreshold: 42
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+        - name: flow-api-token
+          secret:
+            secretName: {{ include "rovs-vpc-cni-lite.flowTokenSecretName" . }}
+        {{- if .Values.flowMonitoring.auth.enabled }}
+        # Made by the OpenShift service CA for this Service's DNS name.
+        - name: serving-cert
+          secret:
+            secretName: {{ include "rovs-vpc-cni-lite.flowCollectorServingSecret" . }}
+        {{- end }}
+        {{- if $cl.enabled }}
+        - name: cloud-logs-key
+          secret:
+            secretName: {{ $cl.apiKeySecret }}
+            items:
+              - key: apikey
+                path: apikey
+        {{- end }}
+        {{- if $ex.splunk.enabled }}
+        - name: export-splunk-token
+          secret:
+            secretName: {{ $ex.splunk.tokenSecret }}
+            items:
+              - key: token
+                path: token
+        {{- end }}
+        {{- if $ex.caSecret }}
+        - name: export-ca
+          secret:
+            secretName: {{ $ex.caSecret }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+{{- end }}

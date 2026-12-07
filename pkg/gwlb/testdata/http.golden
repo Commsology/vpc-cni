@@ -1,0 +1,48 @@
+global
+    master-worker
+    pidfile /run/gw/lb/haproxy.pid
+    stats socket /run/gw/lb/haproxy.sock mode 600 level admin
+    maxconn 20000
+
+defaults
+    timeout connect 5s
+    timeout client 50s
+    timeout server 50s
+
+frontend fe:web:http
+    mode http
+    bind 10.1.0.1:80
+    maxconn 500
+    timeout client 30s
+    acl r0_0 path_beg /admin
+    http-request set-var(txn.lb_rule) int(0) if !{ var(txn.lb_rule) -m found } r0_0
+    acl r1_0 req.hdr(host),field(1,:) -i api.example.com
+    acl r1_1 hdr(X-Tenant) -m str blue
+    http-request set-var(txn.lb_rule) int(1) if !{ var(txn.lb_rule) -m found } r1_0 r1_1
+    acl r2_0 path_beg /old
+    http-request set-var(txn.lb_rule) int(2) if !{ var(txn.lb_rule) -m found } r2_0
+    http-request deny deny_status 403 if { var(txn.lb_rule) -m int 0 }
+    http-request redirect location https://example.com/new code 301 if { var(txn.lb_rule) -m int 2 }
+    use_backend be:web:api if { var(txn.lb_rule) -m int 1 }
+    default_backend be:web:web
+
+backend be:web:web
+    mode http
+    balance roundrobin
+    cookie GWLB insert indirect nocache
+    timeout check 2s
+    option httpchk
+    http-check send meth GET uri /health
+    http-check expect rstatus ^(2[0-9][0-9])$
+    server web1 10.1.0.20:8080 check inter 5s fall 2 rise 2 cookie web1
+    server web2 10.1.0.21:8080 check inter 5s fall 2 rise 2 cookie web2
+
+backend be:web:api
+    mode http
+    balance leastconn
+    timeout check 2s
+    option httpchk
+    http-check send meth GET uri /
+    http-check expect rstatus ^(2[0-9][0-9]|3[0-9][0-9])$
+    server api1 10.1.0.20:8080 check inter 10s fall 3 rise 3
+    server api2 10.1.0.21:8080 check inter 10s fall 3 rise 3

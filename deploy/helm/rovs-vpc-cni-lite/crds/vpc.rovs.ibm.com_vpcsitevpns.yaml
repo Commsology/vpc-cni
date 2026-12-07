@@ -1,0 +1,567 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: vpcsitevpns.vpc.rovs.ibm.com
+spec:
+  group: vpc.rovs.ibm.com
+  names:
+    kind: VPCSiteVPN
+    listKind: VPCSiteVPNList
+    plural: vpcsitevpns
+    shortNames:
+    - vsv
+    singular: vpcsitevpn
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.zone
+      name: Zone
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          VPCSiteVPN is the Schema for the vpcsitevpns API. It is an encrypted
+          site-to-site link, built on the IBM VPN for VPC service.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: VPCSiteVPNSpec defines an encrypted site-to-site link.
+            properties:
+              connections:
+                description: Connections are the tunnels. Provider vpc holds at most
+                  10, gateway at most 50.
+                items:
+                  description: VPNConnectionSpec is one tunnel to a peer site.
+                  properties:
+                    certRef:
+                      description: |-
+                        CertRef names a kubernetes.io/tls Secret (tls.crt, tls.key) that holds
+                        this side's certificate and key, for provider gateway only. The Secret
+                        must carry the label vpc.rovs.ibm.com/vpn-cert=true.
+                      minLength: 1
+                      type: string
+                    dpd:
+                      description: |-
+                        DPD sets dead peer detection, for provider gateway only. Absent means a
+                        10 s interval and a 30 s timeout.
+                      properties:
+                        intervalSeconds:
+                          default: 10
+                          description: IntervalSeconds is how often the peer is probed.
+                          format: int32
+                          minimum: 1
+                          type: integer
+                        timeoutSeconds:
+                          default: 30
+                          description: TimeoutSeconds is how long without an answer
+                            before the peer is declared dead.
+                          format: int32
+                          minimum: 1
+                          type: integer
+                      type: object
+                      x-kubernetes-validations:
+                      - message: timeoutSeconds must not be below intervalSeconds
+                        rule: self.timeoutSeconds >= self.intervalSeconds
+                    enabled:
+                      default: true
+                      description: |-
+                        Enabled false keeps the connection defined and brings it down: it is
+                        administratively down and its routes are removed.
+                      type: boolean
+                    esp:
+                      description: |-
+                        ESP is the ESP (phase 2) crypto, for provider gateway only. Empty means
+                        aes256gcm16-ecp256 and aes256gcm16-modp2048.
+                      properties:
+                        proposals:
+                          description: Proposals are tried in order.
+                          items:
+                            enum:
+                            - aes128gcm16-modp2048
+                            - aes128gcm16-ecp256
+                            - aes128gcm16-ecp384
+                            - aes128gcm16-ecp521
+                            - aes128gcm16-curve25519
+                            - aes256gcm16-modp2048
+                            - aes256gcm16-ecp256
+                            - aes256gcm16-ecp384
+                            - aes256gcm16-ecp521
+                            - aes256gcm16-curve25519
+                            - aes128-sha256-modp2048
+                            - aes128-sha256-ecp256
+                            - aes128-sha256-ecp384
+                            - aes128-sha256-ecp521
+                            - aes128-sha256-curve25519
+                            - aes256-sha256-modp2048
+                            - aes256-sha256-ecp256
+                            - aes256-sha256-ecp384
+                            - aes256-sha256-ecp521
+                            - aes256-sha256-curve25519
+                            - aes256-sha384-modp2048
+                            - aes256-sha384-ecp256
+                            - aes256-sha384-ecp384
+                            - aes256-sha384-ecp521
+                            - aes256-sha384-curve25519
+                            type: string
+                          maxItems: 8
+                          minItems: 1
+                          type: array
+                      required:
+                      - proposals
+                      type: object
+                    ike:
+                      description: |-
+                        IKE is the IKE (phase 1) crypto, for provider gateway only. Empty means
+                        AES-256-GCM, SHA-256, groups 14 and 19.
+                      properties:
+                        proposals:
+                          description: Proposals are tried in order.
+                          items:
+                            enum:
+                            - aes128gcm16-prfsha256-modp2048
+                            - aes128gcm16-prfsha256-ecp256
+                            - aes128gcm16-prfsha256-ecp384
+                            - aes128gcm16-prfsha256-ecp521
+                            - aes128gcm16-prfsha256-curve25519
+                            - aes128gcm16-prfsha384-modp2048
+                            - aes128gcm16-prfsha384-ecp256
+                            - aes128gcm16-prfsha384-ecp384
+                            - aes128gcm16-prfsha384-ecp521
+                            - aes128gcm16-prfsha384-curve25519
+                            - aes256gcm16-prfsha256-modp2048
+                            - aes256gcm16-prfsha256-ecp256
+                            - aes256gcm16-prfsha256-ecp384
+                            - aes256gcm16-prfsha256-ecp521
+                            - aes256gcm16-prfsha256-curve25519
+                            - aes256gcm16-prfsha384-modp2048
+                            - aes256gcm16-prfsha384-ecp256
+                            - aes256gcm16-prfsha384-ecp384
+                            - aes256gcm16-prfsha384-ecp521
+                            - aes256gcm16-prfsha384-curve25519
+                            - aes128-sha256-modp2048
+                            - aes128-sha256-ecp256
+                            - aes128-sha256-ecp384
+                            - aes128-sha256-ecp521
+                            - aes128-sha256-curve25519
+                            - aes128-sha384-modp2048
+                            - aes128-sha384-ecp256
+                            - aes128-sha384-ecp384
+                            - aes128-sha384-ecp521
+                            - aes128-sha384-curve25519
+                            - aes256-sha256-modp2048
+                            - aes256-sha256-ecp256
+                            - aes256-sha256-ecp384
+                            - aes256-sha256-ecp521
+                            - aes256-sha256-curve25519
+                            - aes256-sha384-modp2048
+                            - aes256-sha384-ecp256
+                            - aes256-sha384-ecp384
+                            - aes256-sha384-ecp521
+                            - aes256-sha384-curve25519
+                            type: string
+                          maxItems: 8
+                          minItems: 1
+                          type: array
+                      required:
+                      - proposals
+                      type: object
+                    name:
+                      description: Name identifies the connection inside this VPCSiteVPN.
+                      maxLength: 40
+                      minLength: 1
+                      type: string
+                    peerAddress:
+                      description: PeerAddress is the peer's public IP address or
+                        host name.
+                      minLength: 1
+                      type: string
+                    peerCARef:
+                      description: |-
+                        PeerCARef names a Secret with the key ca.crt: the CA that signed the
+                        peer's certificate. Needed with certRef.
+                      minLength: 1
+                      type: string
+                    peerID:
+                      description: |-
+                        PeerID is the identity the peer's certificate must carry: a DN such as
+                        CN=peer.example.com or a host name. Needed with certRef.
+                      maxLength: 255
+                      pattern: ^[A-Za-z0-9 .,=@*_:/+-]+$
+                      type: string
+                    peerNetworks:
+                      description: |-
+                        PeerNetworks are the CIDRs behind the peer. They must not overlap each
+                        other or the local networks.
+                      items:
+                        type: string
+                      minItems: 1
+                      type: array
+                    pskRef:
+                      description: |-
+                        PSKRef names the Secret key that holds the pre-shared key. The Secret must
+                        carry the label vpc.rovs.ibm.com/psk=true; the operator reads no other.
+                        Set either pskRef or certRef. Provider vpc needs pskRef.
+                      properties:
+                        key:
+                          description: Key is the key of the Secret that holds the
+                            value.
+                          minLength: 1
+                          type: string
+                        name:
+                          description: Name is the Secret's name.
+                          minLength: 1
+                          type: string
+                      required:
+                      - key
+                      - name
+                      type: object
+                    translate:
+                      description: |-
+                        Translate maps local networks to the ranges the peer sees them as, for
+                        provider gateway only.
+                      items:
+                        description: VPNTranslate maps one local network to the address
+                          range the peer sees it as.
+                        properties:
+                          local:
+                            description: Local is the real CIDR on this side.
+                            maxLength: 18
+                            minLength: 1
+                            pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$
+                            type: string
+                          mapped:
+                            description: Mapped is the CIDR the peer uses for Local.
+                            maxLength: 18
+                            minLength: 1
+                            pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$
+                            type: string
+                        required:
+                        - local
+                        - mapped
+                        type: object
+                      maxItems: 16
+                      type: array
+                  required:
+                  - name
+                  - peerAddress
+                  - peerNetworks
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set either pskRef or certRef
+                    rule: has(self.pskRef) != has(self.certRef)
+                  - message: certRef needs peerID and peerCARef
+                    rule: '!has(self.certRef) || (has(self.peerID) && has(self.peerCARef))'
+                  - message: peerID and peerCARef are for certRef
+                    rule: (!has(self.peerID) && !has(self.peerCARef)) || has(self.certRef)
+                maxItems: 50
+                minItems: 1
+                type: array
+              gatewayID:
+                description: |-
+                  GatewayID adopts an existing VPN gateway. Only a gateway that carries this
+                  cluster's tag is adopted, and an adopted gateway is never deleted.
+                type: string
+                x-kubernetes-validations:
+                - message: gatewayID cannot change; delete the VPCSiteVPN and make
+                    a new one
+                  rule: self == oldSelf
+              gatewayRef:
+                description: |-
+                  GatewayRef names the VPCNetworkGateway in this namespace whose router pod
+                  runs the VPN. Provider gateway only.
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: gatewayRef cannot change; delete the VPCSiteVPN and make
+                    a new one
+                  rule: self == oldSelf
+              localNetworks:
+                description: |-
+                  LocalNetworks are the CIDRs on this side that use the tunnel. They must be
+                  ranges of VPC subnets.
+                items:
+                  type: string
+                minItems: 1
+                type: array
+              mode:
+                description: Mode is route (routes decide what enters the tunnel)
+                  or policy (CIDR pairs do).
+                enum:
+                - route
+                - policy
+                type: string
+                x-kubernetes-validations:
+                - message: mode cannot change; delete the VPCSiteVPN and make a new
+                    one
+                  rule: self == oldSelf
+              provider:
+                default: vpc
+                description: |-
+                  Provider is who runs the VPN: vpc (the IBM VPN for VPC service) or gateway
+                  (strongSwan in the router pod of the VPCNetworkGateway named by gatewayRef).
+                enum:
+                - vpc
+                - gateway
+                type: string
+                x-kubernetes-validations:
+                - message: provider cannot change; delete the VPCSiteVPN and make
+                    a new one
+                  rule: self == oldSelf
+              routingTableID:
+                description: |-
+                  RoutingTableID is the egress routing table that gets the routes (route
+                  mode). Empty means the VPC's default routing table.
+                type: string
+              subnetRef:
+                description: |-
+                  SubnetRef names a VPCSubnet in this namespace, of at least /28 and with
+                  no other resource in it, that the VPN gateway lives in. Provider vpc only.
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: subnetRef cannot change; delete the VPCSiteVPN and make
+                    a new one
+                  rule: self == oldSelf
+            required:
+            - connections
+            - localNetworks
+            - mode
+            type: object
+            x-kubernetes-validations:
+            - message: provider gateway needs gatewayRef
+              rule: self.provider != 'gateway' || has(self.gatewayRef)
+            - message: provider gateway does not take subnetRef
+              rule: self.provider != 'gateway' || !has(self.subnetRef)
+            - message: provider gateway does not take gatewayID
+              rule: self.provider != 'gateway' || !has(self.gatewayID)
+            - message: provider gateway does not take routingTableID; set routes on
+                the gateway
+              rule: self.provider != 'gateway' || !has(self.routingTableID)
+            - message: provider vpc needs subnetRef
+              rule: self.provider != 'vpc' || has(self.subnetRef)
+            - message: provider vpc does not take gatewayRef
+              rule: self.provider != 'vpc' || !has(self.gatewayRef)
+            - message: provider vpc holds at most 10 connections
+              rule: self.provider != 'vpc' || size(self.connections) <= 10
+            - message: ike, esp, dpd, certRef and translate are for provider gateway
+                only
+              rule: self.provider != 'vpc' || !self.connections.exists(c, has(c.ike)
+                || has(c.esp) || has(c.dpd) || has(c.certRef) || has(c.translate))
+          status:
+            description: VPCSiteVPNStatus is the observed state of a site VPN.
+            properties:
+              activeMember:
+                description: |-
+                  ActiveMember is the index of the gateway member that holds the tunnels
+                  (provider gateway).
+                format: int32
+                type: integer
+              adopted:
+                description: Adopted is true when the VPN gateway was not made by
+                  this operator.
+                type: boolean
+              conditions:
+                description: Conditions represent the latest available observations.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              connections:
+                description: Connections is the state of each connection.
+                items:
+                  description: VPNConnectionStatus is what the operator saw of one
+                    connection.
+                  properties:
+                    id:
+                      description: ID is the VPC connection ID.
+                      type: string
+                    lastError:
+                      description: |-
+                        LastError is the last error the provider reported for this connection,
+                        for example an IKE error.
+                      type: string
+                    message:
+                      description: Message says why a connection waits, for example
+                        a missing Secret.
+                      type: string
+                    name:
+                      type: string
+                    since:
+                      description: Since is when State last changed.
+                      format: date-time
+                      type: string
+                    state:
+                      description: State is Up, Down, Connecting or Disabled.
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+              createdName:
+                description: |-
+                  CreatedName is the name the operator gave the VPN gateway. It is deleted
+                  with this object only while it still has this name.
+                type: string
+              gateway:
+                description: Gateway is the VPCNetworkGateway that runs the VPN (provider
+                  gateway).
+                type: string
+              message:
+                description: Message is the human-readable detail of the phase.
+                type: string
+              phase:
+                description: Phase is Pending, Provisioning, Ready, Degraded or Failed.
+                type: string
+              publicIPs:
+                description: PublicIPs are the public addresses of the VPN gateway,
+                  for the peer's configuration.
+                items:
+                  type: string
+                type: array
+              routeIDs:
+                description: RouteIDs are the VPC routes this object made, by ID.
+                items:
+                  type: string
+                type: array
+              tenant:
+                description: |-
+                  Tenant records what the operator admitted for this site VPN on behalf of
+                  a tenant. Only the operator writes it.
+                properties:
+                  counts:
+                    description: Counts is what this object holds against the tenant's
+                      quota.
+                    properties:
+                      floatingIPs:
+                        format: int32
+                        type: integer
+                      gateways:
+                        format: int32
+                        type: integer
+                      loadBalancers:
+                        description: |-
+                          LoadBalancers counts VPC load balancers only. A gateway-engine load
+                          balancer makes no VPC resource and counts zero.
+                        format: int32
+                        type: integer
+                      networks:
+                        description: |-
+                          Networks counts the networks the tenant made itself, from the networks
+                          that carry its tenant label.
+                        format: int32
+                        type: integer
+                      publicAddressRanges:
+                        format: int32
+                        type: integer
+                      siteVPNs:
+                        description: 'SiteVPNs counts VPC VPN gateways: site VPNs
+                          run by the VPC service.'
+                        format: int32
+                        type: integer
+                      vms:
+                        format: int32
+                        type: integer
+                      vnis:
+                        format: int32
+                        type: integer
+                    type: object
+                  tenant:
+                    description: Tenant is the name of the Tenant the object was admitted
+                      under.
+                    type: string
+                required:
+                - counts
+                - tenant
+                type: object
+              vpnGatewayID:
+                description: VPNGatewayID is the VPC VPN gateway.
+                type: string
+              zone:
+                description: Zone is the zone of the VPN gateway.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

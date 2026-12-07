@@ -1,0 +1,24 @@
+global
+    master-worker
+    pidfile /run/gw/lb/haproxy.pid
+    stats socket /run/gw/lb/haproxy.sock mode 600 level admin
+    maxconn 20000
+
+defaults
+    timeout connect 5s
+    timeout client 50s
+    timeout server 50s
+
+frontend fe:db:web
+    mode tcp
+    bind 10.1.0.1:80
+    default_backend be:db:web
+
+backend be:db:web
+    mode tcp
+    balance source
+    timeout check 2s
+    source 0.0.0.0 usesrc clientip
+    server db1 10.1.0.20:8080 weight 50 check inter 5s fall 2 rise 2 send-proxy-v2
+    server db2 10.1.0.21:8080 weight 50 check inter 5s fall 2 rise 2 send-proxy-v2
+    server spare1 10.1.0.30:8080 weight 50 check inter 5s fall 2 rise 2 send-proxy-v2 backup

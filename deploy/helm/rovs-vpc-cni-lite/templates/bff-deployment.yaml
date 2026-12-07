@@ -1,0 +1,129 @@
+{{- if .Values.bff.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bff
+spec:
+  replicas: {{ .Values.bff.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "rovs-vpc-cni-lite.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: bff
+  template:
+    metadata:
+      labels:
+        {{- include "rovs-vpc-cni-lite.labels" . | nindent 8 }}
+        app.kubernetes.io/component: bff
+    spec:
+      serviceAccountName: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff
+      {{- if .Values.image.pullSecret }}
+      imagePullSecrets:
+        - name: {{ .Values.image.pullSecret }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: bff
+          image: {{ include "rovs-vpc-cni-lite.image" .Values.bff.image | quote }}
+          imagePullPolicy: {{ .Values.bff.image.pullPolicy }}
+          ports:
+            - containerPort: 8443
+              protocol: TCP
+          env:
+            - name: BFF_SECRET_NAME
+              value: {{ .Values.credentials.secretName }}
+            - name: BFF_SECRET_NAMESPACE
+              value: {{ .Release.Namespace }}
+            - name: VPC_REGION
+              value: {{ .Values.vpc.region }}
+            - name: VPC_ID
+              value: {{ .Values.vpc.id }}
+            - name: VPC_RESOURCE_GROUP_ID
+              value: {{ .Values.vpc.resourceGroupID }}
+            - name: CLUSTER_MODE
+              value: {{ .Values.clusterMode }}
+            - name: CLUSTER_ID
+              value: {{ .Values.clusterID | quote }}
+            - name: BFF_TLS_CERT
+              value: /etc/tls/tls.crt
+            - name: BFF_TLS_KEY
+              value: /etc/tls/tls.key
+            {{- if .Values.bff.thanos.enabled }}
+            - name: THANOS_URL
+              value: {{ .Values.bff.thanos.url }}
+            {{- end }}
+            {{- if .Values.bff.transitGateway.enabled }}
+            - name: TRANSIT_GATEWAY_TRACE
+              value: "true"
+            {{- end }}
+            {{- if .Values.traceflow.probe.enabled }}
+            - name: TRACE_PROBE
+              value: "true"
+            {{- if .Values.gatewayScc.enabled }}
+            - name: ROUTER_SERVICE_ACCOUNT
+              value: vng-router
+            {{- end }}
+            {{- end }}
+            {{- if .Values.tenantFirewall.enabled }}
+            - name: TENANT_FIREWALL
+              value: "true"
+            {{- end }}
+            {{- if .Values.capture.enabled }}
+            - name: CAPTURE_IMAGE
+              value: {{ .Values.capture.image | default .Values.gateway.image | quote }}
+            {{- end }}
+            {{- if .Values.flowMonitoring.enabled }}
+            - name: FLOW_COLLECTOR_URL
+              value: http://{{ include "rovs-vpc-cni-lite.flowCollectorHost" . }}:8080
+            - name: FLOW_API_TOKEN_FILE
+              value: {{ include "rovs-vpc-cni-lite.flowTokenDir" . }}/token
+            {{- end }}
+          resources:
+            {{- toYaml .Values.bff.resources | nindent 12 }}
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/tls
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.flowMonitoring.enabled }}
+            - name: flow-api-token
+              mountPath: {{ include "rovs-vpc-cni-lite.flowTokenDir" . }}
+              readOnly: true
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8443
+              scheme: HTTPS
+            initialDelaySeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8443
+              scheme: HTTPS
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: tls
+          secret:
+            secretName: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff-tls
+        {{- if .Values.flowMonitoring.enabled }}
+        - name: flow-api-token
+          secret:
+            secretName: {{ include "rovs-vpc-cni-lite.flowTokenSecretName" . }}
+        {{- end }}
+{{- end }}

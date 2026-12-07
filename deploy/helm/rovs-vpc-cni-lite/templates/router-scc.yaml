@@ -1,0 +1,70 @@
+{{- if .Values.gatewayScc.enabled }}
+# SCC for VPCNetworkGateway router pods. The init container is privileged (it
+# sets ip_forward, which the platform refuses as a pod sysctl, and loads the
+# IPsec kernel modules for a pod-provider VPN). The router
+# container is not privileged; it holds only the three capabilities below.
+# No users are listed: access is granted through the gateway-scc ClusterRole
+# (`use`), which is bound to the operator service account only; the admission
+# policy lets only the operator create pods that ask for this SCC.
+#
+# Why each right stays (checked against the pods the operator builds):
+#   privileged + escalation    the init container; the API requires escalation
+#                              to be true when a privileged container is allowed
+#   NET_ADMIN, NET_RAW,        the three capabilities the router container adds
+#   NET_BIND_SERVICE           (the metrics sidecar adds a subset)
+#   hostPath                   /lib/modules for the VPN init container only
+#   configMap, emptyDir,       gateway config, run directory and DHCP leases,
+#   persistentVolumeClaim,     a HA gateway's lease claim, the load balancer's
+#   projected, secret          TLS material, and the IPsec config Secret
+#   runAsUser RunAsAny         the router image sets no user and runs as root
+#   fsGroup, supplemental      the pods set neither; the strategy is kept so
+#   groups RunAsAny            the platform does not add its own to the pod and
+#                              make it differ from the one the operator builds
+# Not allowed: downwardAPI (no router pod mounts one), host network, PID, IPC
+# and ports.
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: {{ .Values.gatewayScc.sccName }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+allowPrivilegedContainer: true
+# The API requires this to be true whenever a privileged container is allowed.
+allowPrivilegeEscalation: true
+allowedCapabilities:
+  - NET_ADMIN
+  - NET_RAW
+  - NET_BIND_SERVICE
+defaultAddCapabilities: null
+# A privileged init container cannot drop capabilities, so none are required.
+requiredDropCapabilities: null
+# The init container of a gateway with a pod-provider VPN loads esp4 and
+# xfrm_interface from the worker's /lib/modules. An SCC cannot name a path; the
+# router-pods admission policy allows only /lib/modules, read-only.
+allowHostDirVolumePlugin: true
+allowHostIPC: false
+allowHostNetwork: false
+allowHostPID: false
+allowHostPorts: false
+readOnlyRootFilesystem: false
+runAsUser:
+  type: RunAsAny
+seLinuxContext:
+  type: MustRunAs
+fsGroup:
+  type: RunAsAny
+supplementalGroups:
+  type: RunAsAny
+seccompProfiles:
+  - runtime/default
+volumes:
+  - configMap
+  - emptyDir
+  - hostPath
+  - persistentVolumeClaim
+  - projected
+  - secret
+users: []
+groups: []
+priority: null
+{{- end }}

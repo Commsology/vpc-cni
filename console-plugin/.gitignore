@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+yarn.lock
+pnpm-lock.yaml
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+.env.local
+.env.*.local
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+
+# Testing
+coverage/
+.nyc_output/
+dist-test/
+test-results/
+playwright-report/
+playwright-report-live/
+e2e/live/.auth/
+e2e/live/.auth/chrome-profile/
+
+# Docker
+.dockerignore

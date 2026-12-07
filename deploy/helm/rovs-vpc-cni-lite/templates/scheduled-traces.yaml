@@ -1,0 +1,254 @@
+{{- if .Values.alerts.scheduledTraces.enabled }}
+{{- if not .Values.alerts.scheduledTraces.traces }}
+{{- fail "alerts.scheduledTraces.traces must list at least one trace when alerts.scheduledTraces.enabled is set" }}
+{{- end }}
+# Saved traces that re-run on a schedule and raise an alert when a path that
+# should be allowed is found blocked. A trace is worked out from the rules; no
+# packet is sent. The runner is the BFF image in another mode, under its own
+# service account: it only reads, it holds no right to change anything, and the
+# only Secret it can read is the VPC credentials the trace needs. The schedule is
+# set here, so only whoever can upgrade the release can change it; each trace's
+# configuration and every change of verdict go to the runner's audit log.
+{{- $name := printf "%s-trace-runner" (include "rovs-vpc-cni-lite.fullname" .) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: trace-runner
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: trace-runner
+# What a trace reads: the networks, VMs, gateways, firewall objects and policies
+# on the path. Read only.
+rules:
+  - apiGroups: [vpc.rovs.ibm.com]
+    resources:
+      - vpcsubnets
+      - virtualnetworkinterfaces
+      - vlanattachments
+      - floatingips
+      - vpcnetworkgateways
+      - vpcsitevpns
+      - vpcvirtualmachines
+      - tenants
+      - workloadgroups
+      - firewallpolicies
+      - vpcloadbalancers
+      - vpcsites
+    verbs: [get, list, watch]
+  - apiGroups: [k8s.ovn.org]
+    resources: [clusteruserdefinednetworks, userdefinednetworks]
+    verbs: [get, list, watch]
+  - apiGroups: [kubevirt.io]
+    resources: [virtualmachines, virtualmachineinstances]
+    verbs: [get, list, watch]
+  - apiGroups: [k8s.cni.cncf.io]
+    resources: [network-attachment-definitions, ipamclaims, multi-networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [policy.networking.k8s.io]
+    resources: [adminnetworkpolicies, baselineadminnetworkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods, namespaces]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: trace-runner
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: trace-runner
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames:
+      - {{ .Values.credentials.secretName }}
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: trace-runner
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: trace-runner
+data:
+  traces.json: {{ .Values.alerts.scheduledTraces.traces | toJson | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: trace-runner
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "rovs-vpc-cni-lite.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: trace-runner
+  template:
+    metadata:
+      labels:
+        {{- include "rovs-vpc-cni-lite.labels" . | nindent 8 }}
+        app.kubernetes.io/component: trace-runner
+      annotations:
+        checksum/traces: {{ .Values.alerts.scheduledTraces.traces | toJson | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- if .Values.image.pullSecret }}
+      imagePullSecrets:
+        - name: {{ .Values.image.pullSecret }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: trace-runner
+          image: {{ include "rovs-vpc-cni-lite.image" .Values.bff.image | quote }}
+          imagePullPolicy: {{ .Values.bff.image.pullPolicy }}
+          ports:
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          env:
+            - name: BFF_MODE
+              value: scheduled-trace
+            - name: SCHEDULED_TRACES_FILE
+              value: /etc/traces/traces.json
+            - name: SCHEDULED_TRACES_INTERVAL
+              value: {{ .Values.alerts.scheduledTraces.interval | quote }}
+            - name: BFF_SECRET_NAME
+              value: {{ .Values.credentials.secretName }}
+            - name: BFF_SECRET_NAMESPACE
+              value: {{ .Release.Namespace }}
+            - name: VPC_REGION
+              value: {{ .Values.vpc.region }}
+            - name: VPC_ID
+              value: {{ .Values.vpc.id }}
+            - name: VPC_RESOURCE_GROUP_ID
+              value: {{ .Values.vpc.resourceGroupID }}
+            - name: CLUSTER_MODE
+              value: {{ .Values.clusterMode }}
+            - name: CLUSTER_ID
+              value: {{ .Values.clusterID | quote }}
+          resources:
+            {{- toYaml .Values.bff.resources | nindent 12 }}
+          volumeMounts:
+            - name: traces
+              mountPath: /etc/traces
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 10
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: traces
+          configMap:
+            name: {{ $name }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: trace-runner
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: trace-runner
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-monitoring
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-user-workload-monitoring
+      ports:
+        - protocol: TCP
+          port: 9090
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: trace-runner
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: trace-runner
+  podMetricsEndpoints:
+    - port: metrics
+      interval: {{ .Values.alerts.scheduledTraces.interval | quote }}
+{{- end }}

@@ -1,0 +1,60 @@
+{{- if .Values.flowMonitoring.enabled }}
+# SCC for the flow agent: it loads eBPF programs and attaches them to the
+# worker's interfaces, so it runs privileged on the host network with the
+# worker's /sys/fs/bpf. No users are listed: access is granted through the
+# ClusterRole below, bound in the release namespace to the agent's service
+# account only (flow-agent-rbac.yaml).
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowAgentName" . }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+allowPrivilegedContainer: true
+# The API requires this to be true whenever a privileged container is allowed.
+allowPrivilegeEscalation: true
+allowedCapabilities: null
+defaultAddCapabilities: null
+requiredDropCapabilities: null
+allowHostDirVolumePlugin: true
+allowHostNetwork: true
+allowHostIPC: false
+allowHostPID: false
+allowHostPorts: false
+readOnlyRootFilesystem: false
+runAsUser:
+  type: RunAsAny
+seLinuxContext:
+  type: RunAsAny
+fsGroup:
+  type: RunAsAny
+supplementalGroups:
+  type: RunAsAny
+volumes:
+  - hostPath
+{{- if .Values.flowMonitoring.auth.enabled }}
+  # The forwarder's projected token and the service CA bundle.
+  - projected
+  - configMap
+{{- end }}
+users: []
+groups: []
+priority: null
+---
+# Grants use of the flow agent SCC.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowAgentName" . }}-scc
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - security.openshift.io
+    resources:
+      - securitycontextconstraints
+    resourceNames:
+      - {{ include "rovs-vpc-cni-lite.flowAgentName" . }}
+    verbs:
+      - use
+{{- end }}

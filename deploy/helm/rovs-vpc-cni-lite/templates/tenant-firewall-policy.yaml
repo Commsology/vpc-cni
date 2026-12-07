@@ -1,0 +1,57 @@
+{{- if .Values.tenantFirewall.enabled }}
+{{- $bff := printf "system:serviceaccount:%s:%s-bff" .Release.Namespace (include "rovs-vpc-cni-lite.fullname" .) }}
+# A tenant's firewall groups and policies are cluster-scoped objects, so a
+# tenant never writes them. The BFF writes them with its own account after it
+# checks the caller. This policy limits that account: it may only create, change
+# or delete an object that carries a tenant, whose name starts with the tenant's
+# name, and it may not move an object to another tenant or take a platform
+# object. Nobody else is judged by this policy.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-tenant-firewall
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["vpc.rovs.ibm.com"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["workloadgroups", "firewallpolicies"]
+  matchConditions:
+    - name: written-by-the-bff
+      expression: "request.userInfo.username == '{{ $bff }}'"
+  variables:
+    - name: subject
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+  validations:
+    - expression: >-
+        has(variables.subject.spec) && has(variables.subject.spec.tenant) && variables.subject.spec.tenant != ''
+      message: "the console may write only a firewall object that belongs to a tenant"
+    - expression: >-
+        variables.subject.metadata.name.startsWith(variables.subject.spec.tenant + '--')
+      message: "the name of a tenant's firewall object must start with the tenant's name and two dashes"
+    - expression: >-
+        request.operation != 'UPDATE' || (has(oldObject.spec) && has(oldObject.spec.tenant) && oldObject.spec.tenant == object.spec.tenant)
+      message: "the console may not move a firewall object to another tenant or take a platform object"
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        ((has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []) == (has(object.metadata.finalizers) ? object.metadata.finalizers : []))
+      message: "the console may not add or remove the finalizers of a firewall object"
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        ((has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) == (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []))
+      message: "the console may not change the owner references of a firewall object"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-tenant-firewall
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "rovs-vpc-cni-lite.fullname" . }}-tenant-firewall
+  validationActions: [Deny]
+{{- end }}

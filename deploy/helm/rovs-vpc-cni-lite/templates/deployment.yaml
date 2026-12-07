@@ -1,0 +1,124 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  {{- if .Values.operatorAntiAffinity }}
+  # Required anti-affinity: a surge pod would need a worker beyond the replicas, which a
+  # cluster with two workers does not have, so the upgrade would never finish.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "rovs-vpc-cni-lite.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: operator
+  template:
+    metadata:
+      labels:
+        {{- include "rovs-vpc-cni-lite.labels" . | nindent 8 }}
+        app.kubernetes.io/component: operator
+    spec:
+      serviceAccountName: {{ include "rovs-vpc-cni-lite.fullname" . }}
+      {{- if .Values.operatorAntiAffinity }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: {{ include "rovs-vpc-cni-lite.name" . }}
+                  app.kubernetes.io/instance: {{ .Release.Name }}
+                  app.kubernetes.io/component: operator
+      {{- end }}
+      {{- if .Values.image.pullSecret }}
+      imagePullSecrets:
+        - name: {{ .Values.image.pullSecret }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: manager
+          image: {{ include "rovs-vpc-cni-lite.image" .Values.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /manager
+          args:
+            - --leader-elect=true
+            - --leader-election-lease-duration={{ .Values.leaderElection.leaseDuration }}
+            - --leader-election-renew-deadline={{ .Values.leaderElection.renewDeadline }}
+            - --leader-election-retry-period={{ .Values.leaderElection.retryPeriod }}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: GATEWAY_IMAGE
+              value: {{ required "gateway.image is required: set it to the router image, pinned by digest" .Values.gateway.image | quote }}
+            - name: VPC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.credentials.secretName }}
+                  key: {{ .Values.credentials.apiKeyField }}
+            {{- if .Values.siteHeartbeat.enabled }}
+            - name: SITE_HEARTBEAT_COS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.siteHeartbeat.secretName }}
+                  key: {{ .Values.siteHeartbeat.apiKeyField }}
+            - name: SITE_HEARTBEAT_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.siteHeartbeat.secretName }}
+                  key: {{ .Values.siteHeartbeat.signingKeyField }}
+            {{- end }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "rovs-vpc-cni-lite.fullname" . }}
+          ports:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

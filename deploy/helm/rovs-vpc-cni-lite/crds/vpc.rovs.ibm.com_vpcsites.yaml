@@ -1,0 +1,483 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: vpcsites.vpc.rovs.ibm.com
+spec:
+  group: vpc.rovs.ibm.com
+  names:
+    kind: VPCSite
+    listKind: VPCSiteList
+    plural: vpcsites
+    shortNames:
+    - vst
+    singular: vpcsite
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.state
+      name: State
+      type: string
+    - jsonPath: .status.epoch
+      name: Epoch
+      type: integer
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: VPCSite is this cluster's site in a prod and DR pair.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              VPCSiteSpec says which site this cluster is and whether it is active. The
+              same fact lives in Git for both sites; each operator reads only its own.
+            properties:
+              dns:
+                description: |-
+                  DNS lists the public DNS records this site points at itself when it is
+                  Active. Each site lists its own targets.
+                properties:
+                  cisInstanceCRN:
+                    description: CISInstanceCRN is the CRN of the IBM Cloud Internet
+                      Services instance.
+                    minLength: 1
+                    type: string
+                  records:
+                    items:
+                      description: SiteDNSRecord is one record and this site's target
+                        for it.
+                      properties:
+                        address:
+                          description: 'Address is this site''s target: an IP address
+                            (A) or a host name (CNAME).'
+                          type: string
+                        gateway:
+                          description: Gateway takes this site's target from the gateway's
+                            floating IP.
+                          properties:
+                            name:
+                              minLength: 1
+                              type: string
+                            namespace:
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          - namespace
+                          type: object
+                        name:
+                          description: Name is the full record name, for example app.example.com.
+                          minLength: 1
+                          type: string
+                        ttl:
+                          default: 60
+                          description: TTL in seconds. Keep it short, so clients follow
+                            a failover quickly.
+                          format: int64
+                          maximum: 86400
+                          minimum: 60
+                          type: integer
+                        type:
+                          enum:
+                          - A
+                          - CNAME
+                          type: string
+                      required:
+                      - name
+                      - type
+                      type: object
+                      x-kubernetes-validations:
+                      - message: set exactly one of address and gateway
+                        rule: has(self.address) != has(self.gateway)
+                      - message: a gateway target needs type A
+                        rule: self.type == 'A' || !has(self.gateway)
+                    maxItems: 20
+                    minItems: 1
+                    type: array
+                  zoneID:
+                    description: ZoneID is the CIS zone (domain) ID.
+                    minLength: 1
+                    type: string
+                required:
+                - cisInstanceCRN
+                - records
+                - zoneID
+                type: object
+              epoch:
+                description: |-
+                  Epoch is raised by hand on every change of active site. An epoch lower
+                  than the one already applied is refused.
+                format: int64
+                minimum: 0
+                type: integer
+              link:
+                description: Link is the Transit Gateway that carries the shared ranges.
+                properties:
+                  connectionID:
+                    description: ConnectionID is this site's VPC connection on the
+                      gateway.
+                    minLength: 1
+                    type: string
+                  peerConnectionID:
+                    description: PeerConnectionID is the other site's VPC connection
+                      on the gateway.
+                    minLength: 1
+                    type: string
+                  sharedPrefixes:
+                    description: |-
+                      SharedPrefixes are the VM ranges held at both sites. Only the Active
+                      site announces them.
+                    items:
+                      pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$
+                      type: string
+                    maxItems: 10
+                    minItems: 1
+                    type: array
+                  transitGatewayID:
+                    minLength: 1
+                    type: string
+                  vpnConnectionIDs:
+                    description: |-
+                      VPNConnectionIDs are VPC VPN connections that back the Transit Gateway up.
+                      The operator only reports them: it never changes a VPN connection, a
+                      route or a filter for them. The VPN spec owns the tunnels.
+                    items:
+                      minLength: 1
+                      type: string
+                    maxItems: 4
+                    type: array
+                required:
+                - connectionID
+                - peerConnectionID
+                - sharedPrefixes
+                - transitGatewayID
+                type: object
+                x-kubernetes-validations:
+                - message: connectionID and peerConnectionID must differ
+                  rule: self.connectionID != self.peerConnectionID
+              name:
+                description: Name is this site's name. It must equal the chart's site.name.
+                maxLength: 32
+                minLength: 1
+                pattern: ^[a-z][a-z0-9-]*$
+                type: string
+              standbyMode:
+                default: Warm
+                description: StandbyMode is Warm or PilotLight; it applies when State
+                  is Standby.
+                enum:
+                - Warm
+                - PilotLight
+                type: string
+              state:
+                description: State is Active or Standby. Only the Active site's shared
+                  ranges route.
+                enum:
+                - Active
+                - Standby
+                type: string
+            required:
+            - epoch
+            - name
+            - state
+            type: object
+          status:
+            description: VPCSiteStatus reports what the operator has applied.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              epoch:
+                description: Epoch is the epoch fully applied.
+                format: int64
+                type: integer
+              gateways:
+                description: Gateways is each gateway on this cluster as the site
+                  sees it.
+                items:
+                  description: SiteGateway is one gateway on this cluster as the site
+                    sees it.
+                  properties:
+                    held:
+                      description: 'Held is the gateway''s status.siteHold: Warm,
+                        PilotLight, or empty when live.'
+                      type: string
+                    name:
+                      type: string
+                    namespace:
+                      type: string
+                    ready:
+                      type: boolean
+                  required:
+                  - name
+                  - namespace
+                  - ready
+                  type: object
+                type: array
+              heartbeat:
+                description: |-
+                  Heartbeat is what the operator last saw of the other site's heartbeat.
+                  Empty when the heartbeat is not configured on this cluster.
+                properties:
+                  demoted:
+                    description: |-
+                      Demoted is true while this site acts as Standby because the other site was
+                      Active at a higher epoch. It holds until a fresh, signed beat from the
+                      other site shows it is Standby or at an epoch no higher than this site's,
+                      or until someone changes this site's spec.state or spec.epoch. A missing,
+                      old or unreadable beat never ends it.
+                    type: boolean
+                  demotedEpoch:
+                    description: |-
+                      DemotedEpoch is this site's spec.epoch when it was demoted. A different
+                      epoch means a person changed the site, and ends the demotion.
+                    format: int64
+                    type: integer
+                  message:
+                    description: |-
+                      Message says, in plain words, why no trusted beat was used or why a
+                      write or read failed. The heartbeat never blocks the site.
+                    type: string
+                  peerEpoch:
+                    format: int64
+                    type: integer
+                  peerSeenAt:
+                    description: PeerSeenAt is when the other site made that beat.
+                    format: date-time
+                    type: string
+                  peerState:
+                    description: PeerState and PeerEpoch are the other site's, from
+                      a trusted fresh beat.
+                    type: string
+                required:
+                - demoted
+                type: object
+              lastActivation:
+                description: SiteActivation records the last completed activation.
+                properties:
+                  epoch:
+                    format: int64
+                    type: integer
+                  seconds:
+                    description: |-
+                      Seconds is from when this site denied the peer for this epoch (or found
+                      it already denied) to the last removal on this site.
+                    format: int64
+                    type: integer
+                  time:
+                    format: date-time
+                    type: string
+                required:
+                - epoch
+                - seconds
+                - time
+                type: object
+              link:
+                description: SiteLinkStatus is the link as the operator last saw and
+                  changed it.
+                properties:
+                  backup:
+                    description: Backup is the VPN backup link as last read; empty
+                      when none is named.
+                    properties:
+                      connections:
+                        items:
+                          description: |-
+                            SiteBackupConnection is one named VPN connection: up, down, or missing when
+                            no VPN gateway in the VPC has it.
+                          properties:
+                            id:
+                              type: string
+                            status:
+                              type: string
+                          required:
+                          - id
+                          - status
+                          type: object
+                        type: array
+                      message:
+                        description: Message says, in plain words, why the backup
+                          could not be read.
+                        type: string
+                      up:
+                        description: Up is true when every named VPN connection is
+                          up.
+                        type: boolean
+                    required:
+                    - up
+                    type: object
+                  deniedOwn:
+                    description: DeniedOwn are the shared prefixes denied on this
+                      site's connection.
+                    items:
+                      type: string
+                    type: array
+                  deniedPeer:
+                    description: DeniedPeer are the shared prefixes denied on the
+                      peer's connection.
+                    items:
+                      type: string
+                    type: array
+                  healthy:
+                    description: Healthy is true when both connections are attached.
+                    type: boolean
+                  peerDeniedAt:
+                    description: PeerDeniedAt is when the operator last added a deny
+                      to the peer's connection.
+                    format: date-time
+                    type: string
+                  peerDeniedEpoch:
+                    description: |-
+                      PeerDeniedEpoch is the epoch for which the peer's connection was denied.
+                      An Active site denies the peer once per epoch, so two sites set Active by
+                      mistake do not take the range from each other in turn.
+                    format: int64
+                    type: integer
+                  report:
+                    description: Report is the route report the operator waits for.
+                    properties:
+                      id:
+                        type: string
+                      requestedAt:
+                        format: date-time
+                        type: string
+                    required:
+                    - id
+                    - requestedAt
+                    type: object
+                required:
+                - healthy
+                type: object
+              networksReady:
+                description: |-
+                  NetworksReady is true when the site is Active and every gateway on this
+                  cluster is live and Ready. A replication tool can wait for it before it
+                  starts VMs.
+                type: boolean
+              phase:
+                description: Phase is Ready, Activating or Blocked.
+                type: string
+              publicAddresses:
+                description: |-
+                  PublicAddresses is each DNS record, this site's target for it, and
+                  whether the record points there.
+                items:
+                  description: SitePublicAddress is one DNS record as the site sees
+                    it.
+                  properties:
+                    address:
+                      description: Address is this site's target.
+                      type: string
+                    applied:
+                      description: Applied is true when the record points at Address.
+                      type: boolean
+                    name:
+                      type: string
+                    type:
+                      type: string
+                  required:
+                  - applied
+                  - name
+                  - type
+                  type: object
+                type: array
+              readiness:
+                description: Readiness lists, in plain words, what blocks the site.
+                items:
+                  type: string
+                type: array
+              state:
+                description: State is the state fully applied.
+                type: string
+              warnings:
+                description: |-
+                  Warnings lists, in plain words, what the admin should know but that
+                  never blocks the site, such as both sites being in one region.
+                items:
+                  type: string
+                type: array
+            required:
+            - networksReady
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

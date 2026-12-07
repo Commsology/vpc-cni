@@ -1,0 +1,18 @@
+{{- if and .Values.operatorPodDisruptionBudget (ge (int .Values.replicas) 2) }}
+# Keeps one operator running through a node drain. Gateway failover depends on the
+# second replica being up.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "rovs-vpc-cni-lite.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: operator
+{{- end }}

@@ -1,0 +1,188 @@
+{{- if .Values.bff.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bff
+# Changes to Kubernetes are made with the caller's own token, so this role only
+# reads (and reviews tokens and access).
+rules:
+{{- if .Values.bff.thanos.enabled }}
+  # The console's metrics come from Thanos. Its proxy asks for get on this one
+  # resource; without it every metric query answers 403 and the panels stay empty.
+  # The grant is the BFF's own, so each metrics handler first asks whether the
+  # caller may read VPCNetworkGateways in the namespace (metrics_access.go).
+  - apiGroups:
+      - monitoring.coreos.com
+    resources:
+      - prometheuses/api
+    resourceNames:
+      - k8s
+    verbs:
+      - get
+{{- end }}
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - vpcsubnets
+      - virtualnetworkinterfaces
+      - vlanattachments
+      - floatingips
+      - vpcnetworkgateways
+      - vpcsitevpns
+      - vpcvirtualmachines
+      - tenants
+      - workloadgroups
+      - firewallpolicies
+      - vpcloadbalancers
+      - vpcsites
+      - vpcsubnets/status
+      - virtualnetworkinterfaces/status
+      - vlanattachments/status
+      - floatingips/status
+      - vpcnetworkgateways/status
+      - vpcsitevpns/status
+      - vpcvirtualmachines/status
+      - tenants/status
+      - workloadgroups/status
+      - firewallpolicies/status
+      - vpcloadbalancers/status
+      - vpcsites/status
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - k8s.ovn.org
+    resources:
+      - clusteruserdefinednetworks
+      - userdefinednetworks
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - kubevirt.io
+    resources:
+      - virtualmachines
+      - virtualmachineinstances
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - k8s.cni.cncf.io
+    resources:
+      - network-attachment-definitions
+    verbs:
+      - get
+      - list
+      - watch
+  # The firewall reads a VM's persistent primary UDN address from the
+  # IPAMClaim OVN-Kubernetes keeps for it.
+  - apiGroups:
+      - k8s.cni.cncf.io
+    resources:
+      - ipamclaims
+    verbs:
+      - get
+      - list
+      - watch
+  # A trace judges the network policies on a path; it only reads them.
+  - apiGroups:
+      - networking.k8s.io
+    resources:
+      - networkpolicies
+    verbs:
+      - get
+      - list
+  - apiGroups:
+      - k8s.cni.cncf.io
+    resources:
+      - multi-networkpolicies
+    verbs:
+      - get
+      - list
+  - apiGroups:
+      - policy.networking.k8s.io
+    resources:
+      - adminnetworkpolicies
+      - baselineadminnetworkpolicies
+    verbs:
+      - get
+      - list
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+      - namespaces
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - authorization.k8s.io
+    resources:
+      - subjectaccessreviews
+    verbs:
+      - create
+  - apiGroups:
+      - authentication.k8s.io
+    resources:
+      - tokenreviews
+    verbs:
+      - create
+  - apiGroups:
+      - config.openshift.io
+    resources:
+      - infrastructures
+    verbs:
+      - get
+{{- if .Values.capture.enabled }}
+  # Traffic capture: after the BFF checks the caller's capture right, its own
+  # account adds the capture container and reads its log. The admission policy
+  # lets only this account add a container, and only one of the exact capture shape.
+  - apiGroups:
+      - ""
+    resources:
+      - pods/ephemeralcontainers
+    verbs:
+      - update
+  - apiGroups:
+      - ""
+    resources:
+      - pods/log
+    verbs:
+      - get
+{{- end }}
+{{- if .Values.traceflow.probe.enabled }}
+  # Real test packet: after the BFF checks the caller's traceprobe right, its own
+  # account runs one fixed command in a gateway router pod. The admission policy
+  # <release>-traceprobe lets this account exec only ping or nc with an address
+  # (and port), in a container named gateway. get is for the WebSocket transport,
+  # create for SPDY.
+  - apiGroups:
+      - ""
+    resources:
+      - pods/exec
+    verbs:
+      - get
+      - create
+{{- end }}
+{{- if .Values.tenantFirewall.enabled }}
+  # Tenant firewall: after the BFF checks the caller, its own account writes the
+  # tenant's groups and policies. An admission policy lets this account touch
+  # only objects that carry a tenant. No patch, no status.
+  - apiGroups:
+      - vpc.rovs.ibm.com
+    resources:
+      - workloadgroups
+      - firewallpolicies
+    verbs:
+      - create
+      - update
+      - delete
+{{- end }}
+{{- end }}

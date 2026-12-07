@@ -1,0 +1,584 @@
+#!/usr/bin/python3
+"""Runs the gateway's IPsec tunnels on the active member.
+
+    gw-ipsecd          loop every GW_IPSEC_EVERY seconds until SIGTERM
+    gw-ipsecd --once   one pass, then exit (tests)
+
+Each pass:
+  1. Check /etc/gw-ipsec (swanctl.conf and tunnels.json from the operator's
+     Secret). A config the operator would not write is refused: the running
+     one stays and status.json says why. No config at all (the Secret is not
+     there yet) is no error: the pass idles until it appears.
+  2. Start strongSwan's charon when it is not running.
+  3. When swanctl.conf changed: end the IKE SAs of every connection that was
+     removed, disabled or changed (so a new key or peer re-keys), copy the
+     certificate connections' private keys (t*-*.key) into swanctl's private/
+     folder and remove the ones no longer in the config, then
+     `swanctl --load-all --clear`.
+  4. Route mode: an XFRM interface per enabled tunnel and a route to the peer
+     networks through it. Policy mode: a route to them through the uplink
+     gateway on net1. Interfaces and routes of dropped tunnels are deleted.
+  5. Fill the nft set ipsec_peers (tables ip nat and ip gwroute, made by the
+     pod's start script) with the peer networks of the enabled tunnels. A table
+     or set that is not there is skipped. Rewrite the chains ipsec_xlate_pre
+     and ipsec_xlate_post in ip nat from the tunnels' translate entries (a
+     chain that is not there is skipped).
+  6. Write /run/gw/ipsec/status.json from `swanctl --list-sas --raw`, and
+     start again, from its config, an enabled tunnel with no installed child
+     SA (at most every 10 s; charon itself does not restart one).
+SIGTERM (the member became standby) ends the SAs, stops charon, deletes the
+interfaces, routes, set elements and translation rules, and exits.
+
+Every command takes arguments, never a shell. charon logs to
+$GW_RUN_DIR/ipsec/charon.log through a strongswan.d drop-in (filelog).
+"""
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+CONF = os.environ.get("GW_IPSEC_DIR", "/etc/gw-ipsec")
+RUN = os.path.join(os.environ.get("GW_RUN_DIR", "/run/gw"), "ipsec")
+SWANCTL = os.environ.get("GW_SWANCTL", "swanctl")
+CHARON = os.environ.get("GW_CHARON", "/usr/libexec/strongswan/charon")
+SWANCTL_DIR = os.environ.get("GW_SWANCTL_DIR", "/etc/strongswan/swanctl")
+STRONGSWAN_D = os.environ.get("GW_STRONGSWAN_D", "/etc/strongswan/strongswan.d")
+STRONGSWAN_RUN = os.environ.get("GW_STRONGSWAN_RUN", "/run/strongswan")  # charon keeps its sockets here
+NFT = os.environ.get("GW_NFT", "nft")
+IP = os.environ.get("GW_IP", "ip")
+EVERY = float(os.environ.get("GW_IPSEC_EVERY", "5"))
+
+UPLINK = "net1"
+SETS = [("ip", "nat"), ("ip", "gwroute")]
+MAX_ERROR = 200
+MAX_LOG = int(os.environ.get("GW_CHARON_LOG_MAX", str(10 * 1024 * 1024)))  # charon.log is emptied above this
+LOG_TAIL = 256 * 1024
+ERROR_LINE = re.compile(r"failed|no proposal|AUTHENTICATION_FAILED|NO_PROPOSAL_CHOSEN")
+
+STATE = os.path.join(RUN, "state.json")
+STATUS = os.path.join(RUN, "status.json")
+LOG = os.path.join(RUN, "charon.log")
+CHARON_PID = os.path.join(RUN, "charon.pid")
+PID = os.path.join(RUN, "gw-ipsecd.pid")
+
+# The operator owns the config Secret and rewrites it on its next pass; anyone
+# who can edit Secrets in the gateway's namespace can change it until then.
+# This is a second line of defence: these settings run programs or read other
+# files.
+FORBIDDEN = re.compile(r"(?<![\w.-])(include|updown|plugins)(?![\w.-])")
+
+
+def forbidden(conf):
+    """Whether conf uses include, updown or plugins as a key or section, on any
+    line or beside other settings. Quoted strings and comments are ignored."""
+    bare = re.sub(r'"[^"\n]*"', '""', conf)
+    return FORBIDDEN.search(re.sub(r"#[^\n]*", "", bare)) is not None
+
+
+def run(*args, stdin=None, timeout=20):
+    try:
+        return subprocess.run(list(args), input=stdin, capture_output=True, text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return subprocess.CompletedProcess(list(args), 1, "", str(e))
+
+
+def write_atomic(path, text, mode=0o644):
+    tmp = path + ".new"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def printable(s, n=MAX_ERROR):
+    return "".join(c for c in s if c.isprintable())[:n]
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, TypeError):
+        return False
+
+
+def pid_of(path):
+    try:
+        with open(path) as f:
+            pid = int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+    return pid if alive(pid) else None
+
+
+def tunnels_allowed(doc):
+    """tunnels.json must have the shape the operator writes: the names go into
+    command lines, the networks into routes and nft."""
+    try:
+        ipaddress.IPv4Address(doc["uplinkGateway"])
+        seen = set()
+        for t in doc["tunnels"]:
+            m = re.match(r"^t([0-9]{1,3})$", t["name"])
+            assert m and t["iface"] == "gwx" + m.group(1) and t["ifId"] == int(m.group(1)) >= 1
+            assert t["name"] not in seen and re.match(r"^[^\s\"]+/[^\s\"]+$", t["key"])
+            seen.add(t["name"])
+            assert t["mode"] in ("route", "policy") and isinstance(t["enabled"], bool)
+            for n in t["peerNetworks"]:
+                net = ipaddress.IPv4Network(n)
+                assert net.prefixlen > 0
+            for x in t.get("translate", []):
+                local, mapped = ipaddress.IPv4Network(x["local"]), ipaddress.IPv4Network(x["mapped"])
+                assert local.prefixlen == mapped.prefixlen
+    except (AssertionError, KeyError, TypeError, ValueError, AttributeError):
+        return False
+    return True
+
+
+def sections(text):
+    """{(section, name): block text} for the blocks one level inside each
+    top-level section of swanctl.conf."""
+    out, stack = {}, []
+    for m in re.finditer(r"([^\s{}=]+)\s*\{|\}", text):
+        if m.group(1):
+            stack.append((m.group(1), m.start()))
+        elif stack:
+            name, start = stack.pop()
+            if len(stack) == 1:
+                out[(stack[0][0], name)] = text[start:m.end()]
+    return out
+
+
+def signatures(conf):
+    """Per connection name: its connection block with its PSK secret. A
+    certificate connection's block names its key file in a comment, so a new
+    key changes the signature too."""
+    blocks = sections(conf)
+    return {name: blocks[("connections", name)] + "\n" + blocks.get(("secrets", "ike-" + name), "")
+            for sect, name in blocks if sect == "connections"}
+
+
+KEY_FILE = re.compile(r"^t[0-9]{1,3}-[0-9a-f]{12}\.key$")
+
+
+def copy_keys():
+    """Copy every t*-*.key from the config into swanctl's private/ folder,
+    where charon loads private keys from, and remove the ones that are gone."""
+    private = os.path.join(SWANCTL_DIR, "private")
+    os.makedirs(private, mode=0o700, exist_ok=True)
+    os.chmod(private, 0o700)
+    keys = {n for n in os.listdir(CONF) if KEY_FILE.match(n)}
+    for name in sorted(keys):
+        write_atomic(os.path.join(private, name), read(os.path.join(CONF, name)) or "", 0o600)
+    for name in os.listdir(private):
+        if KEY_FILE.match(name) and name not in keys:
+            os.unlink(os.path.join(private, name))
+
+
+def charon_running():
+    return pid_of(CHARON_PID) is not None
+
+
+def start_charon():
+    os.makedirs(STRONGSWAN_RUN, mode=0o755, exist_ok=True)
+    write_atomic(os.path.join(STRONGSWAN_D, "gw-ipsecd.conf"),
+                 "charon {\n  filelog {\n    gw {\n      path = %s\n      default = 1\n"
+                 "      time_format = %%Y-%%m-%%d %%H:%%M:%%S\n      ike_name = yes\n"
+                 "      append = yes\n      flush_line = yes\n    }\n  }\n}\n" % LOG)
+    proc = subprocess.Popen([CHARON], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    write_atomic(CHARON_PID, str(proc.pid))
+    for _ in range(50):  # until the vici socket answers
+        if run(SWANCTL, "--stats").returncode == 0:
+            return
+        time.sleep(0.1)
+
+
+def stop_charon():
+    pid = pid_of(CHARON_PID)
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(30):
+            reap()
+            if not alive(pid):
+                break
+            time.sleep(0.1)
+    if os.path.exists(CHARON_PID):
+        os.unlink(CHARON_PID)
+
+
+def apply_conf(state, conf, doc):
+    """Load swanctl.conf when it changed; end the SAs that must not outlive the
+    change first."""
+    digest = hashlib.sha256(conf.encode()).hexdigest()
+    if digest == state.get("hash"):
+        return
+    # Hashes only: state.json must not hold the key.
+    new = {n: hashlib.sha256(sig.encode()).hexdigest() for n, sig in signatures(conf).items()}
+    old = state.get("sigs", {})
+    ended = sorted(n for n in old if new.get(n) != old[n])
+    for name in ended:
+        run(SWANCTL, "--terminate", "--ike", name, "--timeout", "2")
+    os.makedirs(SWANCTL_DIR, exist_ok=True)
+    write_atomic(os.path.join(SWANCTL_DIR, "swanctl.conf"), conf, 0o600)
+    copy_keys()
+    res = run(SWANCTL, "--load-all", "--clear")
+    if res.returncode == 0:
+        # Only a load that worked is remembered; a failed one is tried again next pass.
+        state["hash"], state["sigs"], state["load_error"] = digest, new, ""
+        state["loaded_at"] = int(time.time())
+        # charon does not start a connection it already had, so one ended above
+        # (or new) is started here.
+        enabled = {t["name"] for t in doc["tunnels"] if t["enabled"]}
+        for name in sorted((set(ended) | (set(new) - set(old))) & enabled & set(new)):
+            initiate(state, name)
+    else:
+        state["load_error"] = printable("swanctl: " + (res.stderr or res.stdout or "refused the config").strip())
+
+
+INITIATE_EVERY = 10
+# Child states that count as there: installed, or on the way to it (RETRYING:
+# charon itself tries again a few seconds after a temporary failure).
+CHILD_PRESENT = {"INSTALLED", "INSTALLING", "REKEYING", "REKEYED", "RETRYING"}
+# IKE SA tasks that are a child being created or rekeyed.
+CHILD_TASKS = {"CHILD_CREATE", "CHILD_REKEY"}
+
+
+def initiate(state, name):
+    """Ask charon to start a tunnel from its config. A non-zero exit is not a
+    failure: charon goes on trying (keyingtries = 0). The time is kept in
+    state["initiated"] so the next passes know an initiate is in flight."""
+    state.setdefault("initiated", {})[name] = time.time()
+    run(SWANCTL, "--initiate", "--child", name, "--timeout", "2")
+
+
+def start_idle(state, doc, sas, loaded):
+    """Start again an enabled, loaded tunnel that has no installed child SA of
+    its own name, whether or not its IKE SA is there. charon does not restart
+    a dropped child itself (dpd_action = clear, close_action = none): its
+    restart would propose the selectors the peer last narrowed the child to,
+    while an initiate takes them from the config. Each initiate that is not
+    needed would add a CHILD_SA for good, so none while the tunnel is being
+    negotiated: an IKE SA still connecting (charon retries forever), a child
+    being installed, rekeyed or retried by charon (a rekey's new child is
+    listed only once the peer answers), or a child create or rekey active or queued on an IKE SA. And at
+    most once every INITIATE_EVERY seconds, so a dead peer costs one initiate
+    per interval. The time is wall clock, kept in state.json across passes; a
+    time ahead of the clock (the clock was set back) counts as expired."""
+    last = state.setdefault("initiated", {})
+    for name in [n for n in last if n not in loaded]:
+        del last[name]
+    now = time.time()
+    for t in doc["tunnels"]:
+        name = t["name"]
+        if not t["enabled"] or name not in loaded:
+            continue
+        mine = sas.get(name, [])
+        present = [c for sa in mine for c in child_sas(sa)
+                   if c.get("name", name) == name and c.get("state") in CHILD_PRESENT]
+        busy = any(sa.get("state") == "CONNECTING" or
+                   CHILD_TASKS & set(sa.get("tasks-active", ()) + sa.get("tasks-queued", ()))
+                   for sa in mine)
+        since = now - last.get(name, 0)
+        if not present and not busy and (since >= INITIATE_EVERY or since < 0):
+            initiate(state, name)
+
+
+def wanted(doc):
+    """(links, routes) the tunnels need. A link is an interface name and its
+    if_id; a route is the argument list after `ip route replace`."""
+    links, routes = {}, []
+    for t in doc["tunnels"]:
+        if not t["enabled"]:
+            continue
+        for n in t["peerNetworks"]:
+            if t["mode"] == "route":
+                links[t["iface"]] = t["ifId"]
+                routes.append([n, "dev", t["iface"]])
+            else:
+                routes.append([n, "via", doc["uplinkGateway"], "dev", UPLINK, "onlink"])
+    return links, routes
+
+
+def apply_net(state, doc):
+    links, routes = wanted(doc)
+    for r in state.get("routes", []):
+        if r not in routes:
+            route_del(r)
+    have = set(re.findall(r"^[0-9]+: (gwx[0-9]+)[@:]", run(IP, "-o", "link", "show", "type", "xfrm").stdout, re.M))
+    for iface in sorted((have | set(state.get("links", []))) - set(links)):
+        run(IP, "link", "del", iface)
+    for iface, ifid in sorted(links.items()):
+        run(IP, "link", "add", iface, "type", "xfrm", "dev", UPLINK, "if_id", str(ifid))
+        run(IP, "link", "set", iface, "up")
+    for r in routes:
+        run(IP, "route", "replace", *r)
+    state["links"], state["routes"] = sorted(links), routes
+
+
+def apply_sets(doc, clear=False):
+    """Fill ipsec_peers; returns the first nft error, or ''."""
+    error = ""
+    peers = sorted({n for t in doc["tunnels"] if t["enabled"] and not clear for n in t["peerNetworks"]})
+    for fam, table in SETS:
+        if run(NFT, "list", "set", fam, table, "ipsec_peers").returncode != 0:
+            continue
+        cmds = "flush set %s %s ipsec_peers\n" % (fam, table)
+        if peers:
+            cmds += "add element %s %s ipsec_peers { %s }\n" % (fam, table, ", ".join(peers))
+        res = run(NFT, "-f", "-", stdin=cmds)
+        if res.returncode != 0 and not error:
+            error = printable("nft %s %s: %s" % (fam, table, (res.stderr or res.stdout or "refused the set").strip()))
+    return error
+
+
+XLATE_PRE, XLATE_POST = "ipsec_xlate_pre", "ipsec_xlate_post"
+
+
+def apply_xlate(doc, clear=False):
+    """Rewrite the translation chains in ip nat from the enabled tunnels, in one
+    transaction; returns the nft error, or ''. A chain that is not there (a pod
+    built before translation) is skipped."""
+    present = [c for c in (XLATE_PRE, XLATE_POST)
+           if run(NFT, "list", "chain", "ip", "nat", c).returncode == 0]
+    if not present:
+        return ""
+    cmds = {c: "flush chain ip nat %s\n" % c for c in present}
+    for t in doc["tunnels"]:
+        if clear or not t["enabled"]:
+            continue
+        for x in t.get("translate", []):
+            for peer in t["peerNetworks"]:
+                # The map form keeps each address's host part: mapped .7 is local .7.
+                if XLATE_PRE in cmds:
+                    cmds[XLATE_PRE] += "add rule ip nat %s ip saddr %s ip daddr %s dnat ip prefix to ip daddr map { %s : %s }\n" % (
+                        XLATE_PRE, peer, x["mapped"], x["mapped"], x["local"])
+                if XLATE_POST in cmds:
+                    cmds[XLATE_POST] += "add rule ip nat %s ip saddr %s ip daddr %s snat ip prefix to ip saddr map { %s : %s }\n" % (
+                        XLATE_POST, x["local"], peer, x["local"], x["mapped"])
+    res = run(NFT, "-f", "-", stdin="".join(cmds.values()))
+    if res.returncode != 0:
+        return printable("nft xlate: " + (res.stderr or res.stdout or "refused the chains").strip())
+    return ""
+
+
+def parse_raw(text):
+    """The tree of `swanctl --list-sas --raw`: nested `name {key=value ...}`
+    with `key=[a b]` lists. A section is a list of dicts; a `key=[...]` list
+    is a tuple of words, so the walks below never descend into it."""
+    root = {}
+    stack = [root]
+    for m in re.finditer(r"([A-Za-z0-9_.-]+)\s*\{|\}|([A-Za-z0-9_.-]+)=\[([^\]]*)\]|([A-Za-z0-9_.-]+)=([^\s{}\[\]]*)", text):
+        if m.group(1):
+            child = {}
+            stack[-1].setdefault(m.group(1), []).append(child)
+            stack.append(child)
+        elif m.group(0) == "}":
+            if len(stack) > 1:
+                stack.pop()
+        elif m.group(2):
+            stack[-1][m.group(2)] = tuple(m.group(3).split())
+        elif m.group(4):
+            stack[-1][m.group(4)] = m.group(5)
+    return root
+
+
+def find_sas(node, names, out):
+    for k, kids in node.items():
+        if isinstance(kids, list):
+            for kid in kids:
+                if k in names and "state" in kid:
+                    out.setdefault(k, []).append(kid)
+                find_sas(kid, names, out)
+
+
+def child_sas(sa):
+    return [c for group in sa.get("child-sas", []) for kids in group.values() if isinstance(kids, list) for c in kids]
+
+
+def route_del(route):
+    run(IP, "route", "del", *[a for a in route if a != "onlink"])
+
+
+LOG_TIME = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) ")
+
+
+def log_error(name, floor=0):
+    """The last charon log line about this connection that reports a failure,
+    written at or after floor (epoch seconds): an old failure is not reported
+    once the tunnel has been Up or the config was loaded since. A line whose
+    time cannot be read is kept."""
+    try:
+        size = os.path.getsize(LOG)
+        with open(LOG, "rb") as f:
+            f.seek(max(0, size - LOG_TAIL))
+            lines = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return ""
+    def fresh(line):
+        m = LOG_TIME.match(line)
+        try:
+            return time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")) >= floor
+        except (AttributeError, ValueError, OverflowError):
+            return True
+    found = [l for l in lines if "<%s|" % name in l and ERROR_LINE.search(l) and fresh(l)]
+    return printable(found[-1].strip()) if found else ""
+
+
+def write_status(state, doc):
+    names = {t["name"] for t in doc["tunnels"]}
+    sas = {}
+    out = run(SWANCTL, "--list-sas", "--raw")
+    if out.returncode == 0:
+        find_sas(parse_raw(out.stdout), names, sas)
+    now = int(time.time())
+    seen = state.setdefault("seen", {})
+    conns = {}
+    for t in doc["tunnels"]:
+        key = t["key"]
+        children = [c for sa in sas.get(t["name"], []) for c in child_sas(sa)]
+        up = [sa for sa in sas.get(t["name"], []) if sa.get("state") == "ESTABLISHED"]
+        installed = [c for c in children if c.get("state") == "INSTALLED"]
+        if not t["enabled"]:
+            st = "Disabled"
+        elif up and installed:
+            st = "Up"
+        elif sas.get(t["name"]):
+            st = "Connecting"
+        else:
+            st = "Down"
+        up_at = now if st == "Up" else seen.get(key, {}).get("up_at", 0)
+        if seen.get(key, {}).get("state") != st:
+            since = now
+            if st == "Up" and up[0].get("established", "").isdigit():
+                since = now - int(up[0]["established"])
+            seen[key] = {"state": st, "since": since}
+        seen[key]["up_at"] = up_at
+        num = lambda c, k: int(c[k]) if c.get(k, "").isdigit() else 0
+        conns[key] = {
+            "state": st,
+            "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seen[key]["since"])),
+            "bytesIn": sum(num(c, "bytes-in") for c in installed),
+            "bytesOut": sum(num(c, "bytes-out") for c in installed),
+            "lastError": log_error(t["name"], max(up_at, state.get("loaded_at", 0))) if st in ("Down", "Connecting") else "",
+        }
+    state["seen"] = {k: v for k, v in seen.items() if k in conns}
+    if out.returncode == 0:
+        start_idle(state, doc, sas, state.get("sigs", {}))
+    write_atomic(STATUS, json.dumps({"configError": state.get("refused") or state.get("load_error") or state.get("nft_error", ""), "connections": conns}, sort_keys=True) + "\n")
+
+
+def reap():
+    """Collect children that have exited (charon after a stop), so none stays
+    as a zombie. subprocess.run waits for its own child."""
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if pid == 0:
+            return
+
+
+mem = {}  # the state; stop() cleans from it even when a pass ended early
+
+
+def one_pass():
+    reap()
+    os.makedirs(RUN, exist_ok=True)
+    if not mem:
+        mem.update(load_json(STATE, {}))
+    state = mem
+    if os.path.exists(LOG) and os.path.getsize(LOG) > MAX_LOG:
+        open(LOG, "r+b").truncate(0)  # charon appends, so it carries on at the start
+    conf, tj = read(os.path.join(CONF, "swanctl.conf")), read(os.path.join(CONF, "tunnels.json"))
+    try:
+        doc = json.loads(tj) if tj is not None else None
+    except ValueError:
+        doc = None
+    state["refused"] = ""
+    if conf is None and tj is None:
+        pass  # no config yet (the Secret mount is optional): idle, no error
+    elif conf is None or doc is None or not tunnels_allowed(doc):
+        state["refused"] = "config refused: swanctl.conf or tunnels.json is missing or not of the shape the operator writes"
+        conf = None
+    elif forbidden(conf):
+        state["refused"] = "swanctl.conf refused: include, updown and plugins are not allowed"
+        conf = None
+    if conf is not None:
+        state["doc"] = doc
+    doc = state.get("doc")
+    if doc is None:
+        write_atomic(STATUS, json.dumps({"configError": state["refused"], "connections": {}}) + "\n")
+        write_atomic(STATE, json.dumps(state), 0o600)
+        return
+    if not charon_running():
+        # A new charon holds nothing: load everything again.
+        state["hash"], state["sigs"] = None, {}
+        start_charon()
+    if conf is not None:
+        apply_conf(state, conf, doc)
+    apply_net(state, doc)
+    set_error, xlate_error = apply_sets(doc), apply_xlate(doc)
+    state["nft_error"] = set_error or xlate_error
+    write_status(state, doc)
+    write_atomic(STATE, json.dumps(state), 0o600)
+
+
+def stop(*_):
+    state = mem or load_json(STATE, {})
+    doc = state.get("doc") or {"tunnels": []}
+    if charon_running():
+        for name in sorted({t["name"] for t in doc["tunnels"]} | set(state.get("sigs", {}))):
+            run(SWANCTL, "--terminate", "--ike", name, "--force")
+    stop_charon()
+    for r in state.get("routes", []):
+        route_del(r)
+    have = set(re.findall(r"^[0-9]+: (gwx[0-9]+)[@:]", run(IP, "-o", "link", "show", "type", "xfrm").stdout, re.M))
+    for iface in sorted(have | set(state.get("links", []))):
+        run(IP, "link", "del", iface)
+    apply_sets(doc, clear=True)
+    apply_xlate(doc, clear=True)
+    for p in (STATE, STATUS, PID):
+        if os.path.exists(p):
+            os.unlink(p)
+    sys.exit(0)
+
+
+def main():
+    if "--once" in sys.argv:
+        one_pass()
+        return
+    os.makedirs(RUN, exist_ok=True)
+    write_atomic(PID, str(os.getpid()))
+    signal.signal(signal.SIGTERM, stop)
+    while True:
+        try:
+            one_pass()
+        except Exception as e:  # one bad pass must not end the service
+            print("gw-ipsecd: %s" % e, file=sys.stderr)
+        time.sleep(EVERY)
+
+
+if __name__ == "__main__":
+    main()

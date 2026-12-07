@@ -1,0 +1,176 @@
+#!/bin/bash
+# Supervisor for one segment's dnsmasq.
+#
+#   gw-dhcpd <iface>
+#
+# Reads net<N>.conf, net<N>.hosts, net<N>.opts and net<N>.dns from the gateway
+# ConfigMap mount, copies them into /run/gw/<iface>/, runs dnsmasq in the foreground and keeps it
+# running. A ConfigMap update swaps a hidden link that dnsmasq's directory
+# watch ignores, so this script copies the hosts file itself (a real file
+# event) and sends SIGHUP, which also re-reads the bound names in dns.d. A changed config is checked with --test first; a
+# rejected one leaves the running dnsmasq alone and is recorded in conf-rejected.
+set -u
+IF=${1:?usage: gw-dhcpd <iface>}
+CM=${GW_CM_DIR:-/etc/gw}
+RUN=${GW_RUN_DIR:-/run/gw}
+DNSMASQ=${GW_DNSMASQ:-dnsmasq}
+HASH_EVERY=${GW_HASH_EVERY:-5}
+D=$RUN/$IF
+
+mkdir -p "$D/hosts.d" "$D/opts.d" "$D/dns.d"
+echo $$ > "$D/supervisor.pid"
+# /run/gw is an emptyDir and outlives a container restart. Start clean: an old
+# restart count would keep the liveness probe failing, and an old running
+# config would tell gw-health to expect a dnsmasq this container never started.
+: > "$D/restarts.log"
+for f in dnsmasq.conf conf-ok conf-rejected dnsmasq.child; do unlink "$D/$f" 2>/dev/null; done
+PID=
+
+sum() { [ -f "$1" ] && cksum < "$1"; }
+
+have_conf() { [ -f "$CM/$IF.conf" ]; }
+
+# dns_allowed accepts a bound names file only if every line is "IPv4 label",
+# the shape the operator writes. dnsmasq answers DNS for every name in it.
+dns_allowed() {
+  awk '
+    /^$/ { next }
+    !/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ [a-z0-9]([a-z0-9-]*[a-z0-9])?$/ || length($2) > 63 { print "names line not allowed: " substr($0, 1, 80); bad = 1 }
+    END { exit bad }' "$1"
+}
+
+# sync_data copies the bindings (hosts), their per-client options (opts) and
+# the bound names DNS answers (dns) into the directories dnsmasq reads. A copy
+# is a real file event; the ConfigMap's own link swap is not. A names file of
+# the wrong shape is refused and the last good copy stays.
+sync_data() {
+  if [ -f "$CM/$IF.hosts" ]; then
+    cp "$CM/$IF.hosts" "$D/hosts.d/.hosts.new" && mv "$D/hosts.d/.hosts.new" "$D/hosts.d/hosts"
+  fi
+  if [ -f "$CM/$IF.opts" ]; then
+    cp "$CM/$IF.opts" "$D/opts.d/.opts.new" && mv "$D/opts.d/.opts.new" "$D/opts.d/opts"
+  fi
+  if [ -f "$CM/$IF.dns" ]; then
+    cp "$CM/$IF.dns" "$D/.dns.new" || return
+    if dns_allowed "$D/.dns.new" >&2; then
+      mv "$D/.dns.new" "$D/dns.d/hosts"
+    else
+      echo "bound names file for $IF refused" >&2
+      unlink "$D/.dns.new"
+    fi
+  fi
+}
+
+# data_sum is a checksum over the data files.
+data_sum() { cat "$CM/$IF.hosts" "$CM/$IF.opts" "$CM/$IF.dns" 2>/dev/null | cksum; }
+
+# conf_allowed accepts only the directives the operator writes, with values of
+# the shape the operator writes. Any namespace editor can edit the ConfigMap,
+# and dnsmasq directives such as dhcp-script run programs or read files, so
+# anything else is refused.
+conf_allowed() {
+  awk -v IF="$IF" '
+    /^[ \t]*$/ { next }
+    {
+      line = $0
+      # dnsmasq reads a config in fixed-size pieces. A longer line could be cut
+      # into two directives that this check never saw as separate lines.
+      if (length(line) > 900) { print "line too long: " substr(line, 1, 40) "..."; bad = 1; next }
+      eq = index(line, "=")
+      key = (eq ? substr(line, 1, eq - 1) : line)
+      val = (eq ? substr(line, eq + 1) : "")
+      ok = 0
+      if (line == "bind-interfaces" || line == "no-resolv" || line == "log-dhcp" || line == "expand-hosts" || line == "dhcp-ignore-names" || line == "user=root" || line == "port=0") ok = 1
+      else if (key == "interface") ok = (val == IF)
+      else if (key == "listen-address") ok = (val ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/)
+      else if (key == "dhcp-range") ok = (val ~ /^[0-9a-z.,]+$/)
+      else if (key == "dhcp-option") ok = (val ~ /^(option6?:[a-z][a-z0-9-]*|[0-9]+)(,[A-Za-z0-9._:\/-]+)*$/)
+      else if (key == "dhcp-relay") ok = (val ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+,[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(,net[0-9]+)?$/)
+      else if (key == "domain") ok = (val ~ /^[a-z0-9.-]+$/)
+      else if (key == "server") ok = (val ~ /^(\/[a-z0-9.-]+\/)?[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/)
+      else if (key == "local") ok = (val ~ /^\/[a-z0-9.-]+\/$/)
+      else if (key == "cache-size") ok = (val ~ /^[0-9]+$/)
+      else if (key == "dhcp-leasefile") ok = (val ~ /^\/var\/lib\/dnsmasq\/[A-Za-z0-9._-]+$/)
+      else if (key == "dhcp-hostsdir") ok = (val ~ /^\/run\/gw\/net[0-9]+\/hosts\.d$/)
+      else if (key == "dhcp-optsdir") ok = (val ~ /^\/run\/gw\/net[0-9]+\/opts\.d$/)
+      else if (key == "addn-hosts") ok = (val == "/run/gw/" IF "/dns.d")
+      if (!ok) { print "line not allowed: " line; bad = 1 }
+    }
+    END { exit bad }' "$1"
+}
+
+# install_conf copies the config in only if it passes conf_allowed and dnsmasq accepts it.
+install_conf() {
+  cp "$CM/$IF.conf" "$D/dnsmasq.conf.new" || return 1
+  if ! conf_allowed "$D/dnsmasq.conf.new" > "$D/conf-test.log" 2>&1; then
+    { echo "dnsmasq config for $IF refused"; cat "$D/conf-test.log"; } > "$D/conf-rejected"
+    unlink "$D/dnsmasq.conf.new" 2>/dev/null
+    return 1
+  fi
+  if "$DNSMASQ" --test --conf-file="$D/dnsmasq.conf.new" > "$D/conf-test.log" 2>&1; then
+    mv "$D/dnsmasq.conf.new" "$D/dnsmasq.conf"
+    : > "$D/conf-ok"
+    unlink "$D/conf-rejected" 2>/dev/null
+    return 0
+  fi
+  { echo "dnsmasq rejected $IF.conf"; cat "$D/conf-test.log"; } > "$D/conf-rejected"
+  unlink "$D/dnsmasq.conf.new" 2>/dev/null
+  return 1
+}
+
+start() {
+  "$DNSMASQ" --no-daemon --conf-file="$D/dnsmasq.conf" --pid-file="$D/dnsmasq.pid" &
+  PID=$!
+  echo "$PID" > "$D/dnsmasq.child"
+}
+
+stop() {
+  [ -n "$PID" ] || return 0
+  kill "$PID" 2>/dev/null
+  wait "$PID" 2>/dev/null
+  PID=
+}
+
+trap 'stop; exit 0' TERM INT
+
+sync_data
+if have_conf; then install_conf && start; fi
+DATA_SUM=$(data_sum)
+CONF_SUM=$(sum "$CM/$IF.conf")
+tick=0
+
+while :; do
+  sleep 1
+  if [ -n "$PID" ] && ! kill -0 "$PID" 2>/dev/null; then
+    date +%s >> "$D/restarts.log"
+    sleep 1
+    start
+  fi
+
+  tick=$((tick + 1))
+  [ $((tick % HASH_EVERY)) -eq 0 ] || continue
+
+  now=$(data_sum)
+  if [ "$now" != "$DATA_SUM" ]; then
+    sync_data
+    [ -z "$PID" ] || kill -HUP "$PID" 2>/dev/null
+    DATA_SUM=$now
+  fi
+
+  # No config for this segment: neither DHCP nor DNS runs on it, so dnsmasq
+  # must not run either.
+  if ! have_conf; then
+    stop
+    for f in dnsmasq.conf conf-ok conf-rejected; do unlink "$D/$f" 2>/dev/null; done
+    CONF_SUM=
+    continue
+  fi
+  now=$(sum "$CM/$IF.conf")
+  if [ "$now" != "$CONF_SUM" ]; then
+    if install_conf; then
+      stop
+      start
+    fi
+    CONF_SUM=$now
+  fi
+done

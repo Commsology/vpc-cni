@@ -1,0 +1,29 @@
+{{- if .Values.flowMonitoring.enabled }}
+# The flow agent calls no Kubernetes API; its service account exists only to
+# hold the SCC. The binding is a RoleBinding in the release namespace, so the
+# SCC can be used only by pods running as this account here.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowAgentName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowAgentName" . }}-scc
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "rovs-vpc-cni-lite.flowAgentName" . }}-scc
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rovs-vpc-cni-lite.flowAgentName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

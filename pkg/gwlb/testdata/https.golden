@@ -1,0 +1,25 @@
+global
+    master-worker
+    pidfile /run/gw/lb/haproxy.pid
+    stats socket /run/gw/lb/haproxy.sock mode 600 level admin
+    maxconn 20000
+
+defaults
+    timeout connect 5s
+    timeout client 50s
+    timeout server 50s
+
+frontend fe:web:https
+    mode http
+    bind 10.1.0.10:443 ssl crt /etc/gw-lb-tls/web_https.pem
+    default_backend be:web:web
+
+backend be:web:web
+    mode http
+    balance roundrobin
+    timeout check 2s
+    option httpchk
+    http-check send meth GET uri /
+    http-check expect rstatus ^(2[0-9][0-9]|3[0-9][0-9])$
+    server web1 10.1.0.20:8080 check inter 5s fall 2 rise 2 check-ssl ssl verify none
+    server web2 10.1.0.21:8080 check inter 5s fall 2 rise 2 check-ssl ssl verify none

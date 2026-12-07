@@ -1,0 +1,84 @@
+{{- if .Values.tenantAccess.enabled }}
+{{- $operator := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "rovs-vpc-cni-lite.fullname" .) }}
+{{- $account := ternary "vng-router" "default" .Values.gatewayScc.enabled }}
+{{- /* The one RoleBinding the operator makes for image pull, as a test on the object OBJ. */ -}}
+{{- $shape := `request.resource.resource == 'rolebindings' &&
+        OBJ.metadata.namespace == 'NS' &&
+        OBJ.metadata.name.startsWith('vng-router-pull-') &&
+        has(OBJ.metadata.labels) && 'vpc.rovs.ibm.com/managed-by' in OBJ.metadata.labels &&
+        OBJ.metadata.labels['vpc.rovs.ibm.com/managed-by'] == 'networkgateway' &&
+        OBJ.roleRef.apiGroup == 'rbac.authorization.k8s.io' && OBJ.roleRef.kind == 'ClusterRole' &&
+        OBJ.roleRef.name == 'system:image-puller' &&
+        has(OBJ.subjects) && size(OBJ.subjects) == 1 &&
+        OBJ.subjects[0].kind == 'ServiceAccount' && OBJ.subjects[0].name == 'ACCT' &&
+        has(OBJ.subjects[0].namespace) &&
+        OBJ.metadata.name == 'vng-router-pull-' + OBJ.subjects[0].namespace` }}
+{{- $shape = $shape | replace "NS" .Release.Namespace | replace "ACCT" $account }}
+# The operator holds create, update and delete on Roles, RoleBindings,
+# ClusterRoles and ClusterRoleBindings across the cluster so it can make the
+# access objects of a tenant. Its code touches only objects that carry the
+# tenant access label; this policy makes the API server hold it to that.
+# Only the operator account is judged. It may create, change or delete an RBAC
+# object that carries the label, and it may not remove the label. Two other
+# things the operator does with RBAC are named here and nothing else is let
+# through: the router image-pull RoleBinding of a gateway namespace and the
+# removal of the old vng-router-scc RoleBinding. The image-pull binding is
+# matched exactly: in the release namespace, named vng-router-pull-<namespace>,
+# labelled managed-by=networkgateway, bound to system:image-puller, with the one
+# router account of <namespace> as its only subject. An update must start from
+# an object that matched too.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-tenant-access
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+  matchConditions:
+    - name: written-by-the-operator
+      expression: "request.userInfo.username == '{{ $operator }}'"
+  variables:
+    - name: subject
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: labelled
+      expression: >-
+        has(variables.subject.metadata.labels) && 'vpc.rovs.ibm.com/tenant-access' in variables.subject.metadata.labels
+    {{- if .Values.gateway.imagePullFromReleaseNamespace }}
+    - name: pullGrant
+      expression: >-
+        ({{ $shape | replace "OBJ" "variables.subject" }}) &&
+        (request.operation != 'UPDATE' || ({{ $shape | replace "OBJ" "oldObject" }}))
+    {{- else }}
+    - name: pullGrant
+      expression: "false"
+    {{- end }}
+    - name: oldSccBinding
+      expression: >-
+        request.operation == 'DELETE' && request.resource.resource == 'rolebindings' &&
+        variables.subject.metadata.name == 'vng-router-scc'
+  validations:
+    - expression: >-
+        variables.labelled || variables.pullGrant || variables.oldSccBinding
+      message: "the operator may write only an access object that carries the vpc.rovs.ibm.com/tenant-access label"
+    - expression: >-
+        request.operation != 'UPDATE' || variables.pullGrant ||
+        (has(oldObject.metadata.labels) && 'vpc.rovs.ibm.com/tenant-access' in oldObject.metadata.labels)
+      message: "the operator may not change an object that does not carry the vpc.rovs.ibm.com/tenant-access label"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-tenant-access
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "rovs-vpc-cni-lite.fullname" . }}-tenant-access
+  validationActions: [Deny]
+{{- end }}

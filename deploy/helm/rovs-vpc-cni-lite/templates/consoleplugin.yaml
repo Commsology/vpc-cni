@@ -1,0 +1,26 @@
+{{- if .Values.consolePlugin.enabled }}
+apiVersion: console.openshift.io/v1
+kind: ConsolePlugin
+metadata:
+  name: vpc-cni-lite
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  displayName: "VPC CNI"
+  backend:
+    type: Service
+    service:
+      name: {{ include "rovs-vpc-cni-lite.fullname" . }}-console-plugin
+      namespace: {{ .Release.Namespace }}
+      port: 9443
+      basePath: /
+  proxy:
+    - alias: bff
+      endpoint:
+        type: Service
+        service:
+          name: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff
+          namespace: {{ .Release.Namespace }}
+          port: 8443
+      authorization: UserToken
+{{- end }}

@@ -1,0 +1,21 @@
+{{- if .Values.bff.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bff
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff-tls
+spec:
+  ports:
+    - port: 8443
+      targetPort: 8443
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: {{ include "rovs-vpc-cni-lite.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: bff
+{{- end }}

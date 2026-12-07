@@ -1,0 +1,34 @@
+{{- if .Values.bff.enabled }}
+# The BFF reads only its own credentials Secret, in the release namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff-credentials
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bff
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames:
+      - {{ .Values.credentials.secretName }}
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff-credentials
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bff
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff-credentials
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff
+    namespace: {{ .Release.Namespace }}
+{{- end }}

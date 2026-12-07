@@ -1,0 +1,52 @@
+# Example values for a managed OpenShift Virtualization (ROVS) cluster.
+# Copy this file, then replace every value in angle brackets and every
+# registry name with your own. Pass the copy to helm with -f.
+clusterID: "<cluster-id>"
+clusterMode: "rovs"
+site:
+  name: "prod"   # multi-site: this cluster's VPCSite name
+vpc:
+  id: "<vpc-id>"
+  zone: "<zone>"            # for example eu-de-3
+  region: "<region>"        # for example eu-de
+  resourceGroupID: "<resource-group-id>"
+  publicGatewayID: ""       # empty = no default egress; a CUDN can opt in with the public-gateway-id annotation
+# Images: build them yourself (see the README) and push them to a registry
+# the cluster can pull from. Pin each image by digest.
+image:
+  repository: registry.example.com/<namespace>/vpc-cni-lite
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  pullPolicy: IfNotPresent
+bff:
+  image:
+    repository: registry.example.com/<namespace>/vpc-cni-lite-bff
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    pullPolicy: IfNotPresent
+consolePlugin:
+  image:
+    repository: registry.example.com/<namespace>/vpc-cni-lite-console-plugin
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    pullPolicy: IfNotPresent
+gateway:
+  image: registry.example.com/<namespace>/vpc-cni-lite-router@sha256:0000000000000000000000000000000000000000000000000000000000000000
+# The ROVS add-on owns the LocalNet plumbing (NNCPs br-eth1 and vpc-vlans).
+# Enabling ours would break every other tenant's LocalNet.
+nncp:
+  enabled: false
+# Flow monitoring needs the internal ranges of your cluster, read from
+# network.config.openshift.io/cluster and each node's annotations.
+flowMonitoring:
+  enabled: true
+  auth:
+    enabled: true
+  internalRanges:
+    - 10.128.0.0/14     # pod network
+    - 172.30.0.0/16     # services
+    - 10.0.0.0/24       # workers
+    - 100.64.0.0/16     # OVN join
+    - 100.88.0.0/16     # OVN transit
+    - 169.254.64.0/18   # OVN masquerade
+tenantAccess:
+  enabled: true
+tenantFirewall:
+  enabled: true

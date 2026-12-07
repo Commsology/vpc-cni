@@ -1,0 +1,161 @@
+{{- if .Values.flowMonitoring.enabled }}
+{{- $rules := include "rovs-vpc-cni-lite.flowFilterRules" . }}
+# The upstream NetObserv eBPF agent on every worker. It counts every packet
+# (SAMPLING=1) on every interface of the worker except lo, and sends flow
+# records to the collector over gRPC. Flows whose both ends are in
+# flowMonitoring.internalRanges are dropped in the kernel.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowAgentName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: flow-agent
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "rovs-vpc-cni-lite.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: flow-agent
+  template:
+    metadata:
+      labels:
+        {{- include "rovs-vpc-cni-lite.labels" . | nindent 8 }}
+        # The collector finds the agents by this label (AGENT_LABEL_SELECTOR).
+        app.kubernetes.io/component: flow-agent
+      annotations:
+        openshift.io/required-scc: {{ include "rovs-vpc-cni-lite.flowAgentName" . }}
+    spec:
+      serviceAccountName: {{ include "rovs-vpc-cni-lite.flowAgentName" . }}
+      automountServiceAccountToken: false
+      hostNetwork: true
+      # Without it a host-network pod cannot resolve the collector's Service name.
+      dnsPolicy: ClusterFirstWithHostNet
+      # The collector tracks every node; a node without an agent is shown as
+      # missing data, so the agent runs on every node, whatever its taints.
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: flow-agent
+          image: {{ .Values.flowMonitoring.agent.image | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            privileged: true
+            runAsUser: 0
+          env:
+            - name: EXPORT
+              value: grpc
+            {{- if .Values.flowMonitoring.auth.enabled }}
+            # Records go to the forwarder next to this agent, which sends them
+            # to the collector over mutual TLS.
+            - name: TARGET_HOST
+              value: "127.0.0.1"
+            - name: TARGET_PORT
+              value: {{ .Values.flowMonitoring.auth.forwarderPort | int | quote }}
+            {{- else }}
+            - name: TARGET_HOST
+              value: {{ include "rovs-vpc-cni-lite.flowCollectorHost" . }}
+            - name: TARGET_PORT
+              value: "9999"
+            {{- end }}
+            - name: SAMPLING
+              value: "1"
+            - name: CACHE_ACTIVE_TIMEOUT
+              value: 5s
+            # Flows the agent can hold between two exports; past it a new
+            # flow is dropped and counted (the collector reads the count).
+            - name: CACHE_MAX_FLOWS
+              value: {{ .Values.flowMonitoring.agent.cacheMaxFlows | int | quote }}
+            # Off: the fallback sends flows unaggregated, which the collector
+            # would count twice.
+            - name: ENABLE_FLOWS_RINGBUF_FALLBACK
+              value: "false"
+            # The collector reads ebpf_agent_dropped_flows_total here.
+            - name: METRICS_ENABLE
+              value: "true"
+            - name: METRICS_SERVER_ADDRESS
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: METRICS_SERVER_PORT
+              value: {{ .Values.flowMonitoring.agent.metricsPort | int | quote }}
+            # The collector accepts a record only when its agent address names
+            # the same node as the connection, so report the node's address.
+            - name: AGENT_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            {{- if $rules }}
+            - name: FLOW_FILTER_RULES
+              value: {{ $rules | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.flowMonitoring.agent.resources | nindent 12 }}
+          volumeMounts:
+            - name: bpf
+              mountPath: /sys/fs/bpf
+              mountPropagation: Bidirectional
+        {{- if .Values.flowMonitoring.auth.enabled }}
+        {{- $host := include "rovs-vpc-cni-lite.flowCollectorHost" . }}
+        # The forwarder enrolls with the collector, holds the certificate and
+        # sends the agent's records over mutual TLS. Only it sees the token.
+        - name: flow-forwarder
+          image: {{ include "rovs-vpc-cni-lite.image" .Values.bff.image | quote }}
+          imagePullPolicy: {{ .Values.bff.image.pullPolicy }}
+          command: ["/flowforwarder"]
+          env:
+            - name: FLOW_LISTEN
+              value: "127.0.0.1:{{ .Values.flowMonitoring.auth.forwarderPort }}"
+            - name: FLOW_COLLECTOR_ADDR
+              value: "{{ $host }}:9999"
+            - name: FLOW_SERVER_NAME
+              value: {{ $host | quote }}
+            - name: FLOW_ENROLL_URL
+              value: "https://{{ $host }}:{{ .Values.flowMonitoring.auth.enrollPort }}/v1/enroll"
+            - name: FLOW_TOKEN_PATH
+              value: /var/run/flow/token
+            - name: FLOW_SERVICE_CA
+              value: /var/run/flow-ca/service-ca.crt
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: flow-token
+              mountPath: /var/run/flow
+              readOnly: true
+            - name: service-ca
+              mountPath: /var/run/flow-ca
+              readOnly: true
+        {{- end }}
+      {{- if and .Values.flowMonitoring.auth.enabled .Values.image.pullSecret }}
+      imagePullSecrets:
+        - name: {{ .Values.image.pullSecret }}
+      {{- end }}
+      volumes:
+        - name: bpf
+          hostPath:
+            path: /sys/fs/bpf
+            type: Directory
+        {{- if .Values.flowMonitoring.auth.enabled }}
+        # Valid only for the collector, and short-lived: the kubelet rotates it.
+        - name: flow-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: flow-collector
+                  expirationSeconds: 3600
+                  path: token
+        - name: service-ca
+          configMap:
+            name: openshift-service-ca.crt
+            items:
+              - key: service-ca.crt
+                path: service-ca.crt
+        {{- end }}
+{{- end }}

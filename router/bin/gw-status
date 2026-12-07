@@ -1,0 +1,50 @@
+#!/bin/bash
+# Prints a JSON snapshot of the segments' dnsmasq state; the router serves it
+# on the pod IP with ncat so the operator can read it.
+#
+#   gw-status
+#
+# Per segment: running, restarts in the last 5 minutes, lease count, whether the
+# last config change was rejected (and why), and up to 1000 leases as
+# [mac, ip] pairs and up to 500 leases as raw lines (the lease file's own text,
+# cut at 160 characters, for the BFF's DHCP view; the operator reads at most 1 MiB). Then "lb": what gw-lbd last wrote ({} when it runs nothing), and "ipsec":
+# what gw-ipsecd last wrote (likewise).
+set -u
+RUN=${GW_RUN_DIR:-/run/gw}
+LEASES=${GW_LEASE_DIR:-/var/lib/dnsmasq}
+now=$(date +%s)
+since=$((now - 300))
+
+json_str() { python3 -c 'import json,sys;print(json.dumps(sys.stdin.read().strip()))'; }
+
+first=1
+printf '{"segments":{'
+for d in "$RUN"/net*/; do
+  [ -d "$d" ] || continue
+  name=$(basename "$d")
+  running=false
+  if [ -f "$d/dnsmasq.child" ] && kill -0 "$(cat "$d/dnsmasq.child")" 2>/dev/null; then running=true; fi
+  restarts=$(awk -v s="$since" '$1 >= s' "$d/restarts.log" 2>/dev/null | wc -l | tr -d ' ')
+  leases=0
+  hosts='[]'
+  lines='[]'
+  if [ -f "$LEASES/dnsmasq-$name.leases" ]; then
+    leases=$(wc -l < "$LEASES/dnsmasq-$name.leases" | tr -d ' ')
+    hosts=$(head -n 1000 "$LEASES/dnsmasq-$name.leases" | python3 -c 'import json,re,sys
+mac = re.compile(r"^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$")
+ip = re.compile(r"^[0-9]{1,3}(\.[0-9]{1,3}){3}$")
+print(json.dumps([[f[1], f[2]] for f in (l.split() for l in sys.stdin) if len(f) > 2 and mac.match(f[1]) and ip.match(f[2])]))')
+    lines=$(head -n 500 "$LEASES/dnsmasq-$name.leases" | python3 -c 'import json,sys
+print(json.dumps([l.strip()[:160] for l in sys.stdin if l.strip()]))')
+  fi
+  rejected='""'
+  [ -s "$d/conf-rejected" ] && rejected=$(json_str < "$d/conf-rejected")
+  [ "$first" = 1 ] || printf ','
+  first=0
+  printf '"%s":{"running":%s,"restarts":%s,"leases":%s,"rejected":%s,"hosts":%s,"lines":%s}' "$name" "$running" "${restarts:-0}" "${leases:-0}" "$rejected" "$hosts" "$lines"
+done
+lb='{}'
+[ -s "$RUN/lb/status.json" ] && lb=$(python3 -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1]))))' "$RUN/lb/status.json" 2>/dev/null || echo '{}')
+ipsec='{}'
+[ -s "$RUN/ipsec/status.json" ] && ipsec=$(python3 -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1]))))' "$RUN/ipsec/status.json" 2>/dev/null || echo '{}')
+printf '},"lb":%s,"ipsec":%s}\n' "$lb" "$ipsec"

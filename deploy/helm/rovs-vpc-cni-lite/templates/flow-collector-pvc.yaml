@@ -1,0 +1,28 @@
+{{- if .Values.flowMonitoring.enabled }}
+# The flow collector's 7-day store. It is kept until the admin deletes it:
+# switching flow monitoring off, or uninstalling, leaves the claim (and its
+# history) in place. Switching it back on in the same release adopts the kept
+# claim by name. storageClassName is left out unless set, so the class the
+# cluster filled in is not changed (it cannot be). The size can only grow, and
+# only on a class that allows expansion.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.flowCollectorName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: flow-collector
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- /* storageClassName: "" would mean "no class"; leave it out for the default class. */}}
+  {{- with .Values.flowMonitoring.collector.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.flowMonitoring.collector.storage }}
+{{- end }}

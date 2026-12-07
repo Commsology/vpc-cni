@@ -1,0 +1,84 @@
+{{- if .Values.operatorMetrics.scrape.enabled }}
+# Lets the monitoring stack scrape the operator's metrics (the HA, site link and
+# site VPN alerts read them). The endpoint is HTTPS with a certificate the manager
+# makes for itself, and answers only a caller whose token may get /metrics. OpenShift
+# user workload monitoring refuses a token file, so the scrape uses the token of a
+# service account made here (kept in a Secret) and bound to the metrics-reader role
+# below. The scraper cannot verify the self-made certificate; the token check is
+# the control.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-operator-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: operator-metrics
+spec:
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: metrics
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: {{ include "rovs-vpc-cni-lite.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: operator
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-operator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: operator-metrics
+  endpoints:
+    - port: metrics
+      scheme: https
+      interval: {{ .Values.operatorMetrics.scrape.interval | quote }}
+      authorization:
+        credentials:
+          name: {{ include "rovs-vpc-cni-lite.fullname" . }}-metrics-scraper-token
+          key: token
+      tlsConfig:
+        insecureSkipVerify: true
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-metrics-scraper
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/service-account-token
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-metrics-scraper-token
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+  annotations:
+    kubernetes.io/service-account.name: {{ include "rovs-vpc-cni-lite.fullname" . }}-metrics-scraper
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-metrics-reader
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-metrics-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rovs-vpc-cni-lite.fullname" . }}-metrics-scraper
+    namespace: {{ .Release.Namespace }}
+{{- end }}

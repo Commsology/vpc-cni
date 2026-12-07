@@ -1,0 +1,21 @@
+{{- if .Values.consolePlugin.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-console-plugin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: console-plugin
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: {{ include "rovs-vpc-cni-lite.fullname" . }}-console-plugin-tls
+spec:
+  ports:
+    - port: 9443
+      targetPort: 9443
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: {{ include "rovs-vpc-cni-lite.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: console-plugin
+{{- end }}

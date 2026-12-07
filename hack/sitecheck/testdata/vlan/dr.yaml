@@ -1,0 +1,84 @@
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  name: vm-net
+  annotations:
+    vpc.rovs.ibm.com/cidr: 10.254.10.0/24
+    vpc.rovs.ibm.com/vlan-id: "311"
+    vpc.rovs.ibm.com/existing-subnet-id: subnet-dr
+spec:
+  network:
+    topology: Localnet
+    localnet:
+      role: Secondary
+      physicalNetworkName: vm-net
+      vlan:
+        mode: Access
+        access:
+          id: 312
+---
+apiVersion: k8s.ovn.org/v1
+kind: ClusterUserDefinedNetwork
+metadata:
+  name: app-l2
+spec:
+  network:
+    topology: Layer2
+    layer2:
+      role: Secondary
+      subnets: [10.99.0.0/24]
+---
+apiVersion: vpc.rovs.ibm.com/v1alpha1
+kind: VPCNetworkGateway
+metadata:
+  name: gw1
+  namespace: app
+spec:
+  uplink:
+    network: uplink-net
+    floatingIP:
+      enabled: true
+      id: fip-dr
+  networks:
+    - name: app-l2
+      kind: ClusterUserDefinedNetwork
+      address: 10.99.0.1/24
+    - name: vm-net
+      kind: ClusterUserDefinedNetwork
+      address: 10.254.10.3/24
+---
+apiVersion: vpc.rovs.ibm.com/v1alpha1
+kind: VPCVirtualMachine
+metadata:
+  name: vm1
+  namespace: app
+spec:
+  virtualMachineTemplate: {}
+  networks:
+    - name: n1
+      cudnRef: vm-net
+      securityGroups: [sg-dr]
+      ipConfig:
+        mode: static
+        address: 10.254.10.10
+    - name: n2
+      cudnRef: app-l2
+      ipConfig:
+        mode: static
+        address: 10.99.0.10
+        prefixLength: 24
+        gateway: 10.99.0.1
+---
+apiVersion: vpc.rovs.ibm.com/v1alpha1
+kind: VPCSite
+metadata:
+  name: dr
+spec:
+  name: dr
+  state: Standby
+  epoch: 3
+  link:
+    transitGatewayID: tgw-1
+    connectionID: c-dr
+    peerConnectionID: c-prod
+    sharedPrefixes: [10.254.10.0/24]

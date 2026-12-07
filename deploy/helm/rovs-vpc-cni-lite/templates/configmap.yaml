@@ -1,0 +1,50 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+data:
+  VPC_ID: {{ .Values.vpc.id | quote }}
+  VPC_ZONE: {{ .Values.vpc.zone | quote }}
+  VPC_REGION: {{ .Values.vpc.region | quote }}
+  CLUSTER_ID: {{ .Values.clusterID | quote }}
+  VPC_RESOURCE_GROUP_ID: {{ required "vpc.resourceGroupID is required — without it VPC resources are created in the API caller's default resource group, which a scoped service ID cannot use" .Values.vpc.resourceGroupID | quote }}
+  VPC_DNS_SERVERS: {{ .Values.vpc.dnsServers | default "" | quote }}
+  VPC_PUBLIC_GATEWAY_ID: {{ .Values.vpc.publicGatewayID | default "" | quote }}
+  VPC_ACCOUNT_LIMITS: {{ printf "floatingIPsPerZone=%d,publicAddressRangesPerRegion=%d,loadBalancersPerRegion=%d,siteVPNsPerZone=%d,siteVPNsPerRegion=%d,platformReservePercent=%d" (int .Values.vpc.accountLimits.floatingIPsPerZone) (int .Values.vpc.accountLimits.publicAddressRangesPerRegion) (int .Values.vpc.accountLimits.loadBalancersPerRegion) (int .Values.vpc.accountLimits.siteVPNsPerZone) (int .Values.vpc.accountLimits.siteVPNsPerRegion) (int .Values.vpc.accountLimits.platformReservePercent) | quote }}
+  CLUSTER_MODE: {{ .Values.clusterMode | quote }}
+  SITE_NAME: {{ .Values.site.name | default "" | quote }}
+{{- if .Values.siteHeartbeat.enabled }}
+  SITE_HEARTBEAT_PEER: {{ required "siteHeartbeat.peerName is required when siteHeartbeat.enabled" .Values.siteHeartbeat.peerName | quote }}
+  SITE_HEARTBEAT_ENDPOINT: {{ required "siteHeartbeat.endpoint is required when siteHeartbeat.enabled" .Values.siteHeartbeat.endpoint | quote }}
+  SITE_HEARTBEAT_BUCKET: {{ required "siteHeartbeat.bucket is required when siteHeartbeat.enabled" .Values.siteHeartbeat.bucket | quote }}
+  SITE_HEARTBEAT_PEER_BUCKET: {{ required "siteHeartbeat.peerBucket is required when siteHeartbeat.enabled" .Values.siteHeartbeat.peerBucket | quote }}
+  SITE_HEARTBEAT_PEER_PUBLIC_KEY: {{ required "siteHeartbeat.peerPublicKey is required when siteHeartbeat.enabled" .Values.siteHeartbeat.peerPublicKey | quote }}
+  SITE_HEARTBEAT_INTERVAL_SECONDS: {{ .Values.siteHeartbeat.intervalSeconds | quote }}
+  SITE_HEARTBEAT_TTL_SECONDS: {{ .Values.siteHeartbeat.ttlSeconds | quote }}
+{{- end }}
+  SITE_VPN_ROUTING_TABLE_IDS: {{ join "," .Values.siteVpn.allowedRoutingTableIDs | quote }}
+  LB_SECRETS_MANAGER_INSTANCES: {{ join "," .Values.loadBalancer.allowedSecretsManagerInstances | quote }}
+  LB_STATIC_MEMBER_CIDRS: {{ join "," .Values.loadBalancer.staticMemberCIDRs | quote }}
+  DNS_PUBLISH_ALLOW: {{ join "," .Values.dnsPublish.allow | quote }}
+  {{- if .Values.gatewayMetrics.podMonitor.enabled }}
+  GATEWAY_PODMONITOR_INTERVAL: {{ .Values.gatewayMetrics.podMonitor.interval | quote }}
+  {{- else }}
+  GATEWAY_PODMONITOR_INTERVAL: ""
+  {{- end }}
+  NNCP_ENABLED: {{ .Values.nncp.enabled | quote }}
+  NNCP_BRIDGE_NAME: {{ .Values.nncp.bridgeName | quote }}
+  NNCP_SECONDARY_NIC: {{ .Values.nncp.secondaryNIC | quote }}
+  {{- if .Values.gateway.imagePullFromReleaseNamespace }}
+  GATEWAY_IMAGE_PULL_NAMESPACE: {{ .Release.Namespace | quote }}
+  {{- else }}
+  GATEWAY_IMAGE_PULL_NAMESPACE: ""
+  {{- end }}
+  TENANT_ACCESS: {{ if .Values.tenantAccess.enabled }}"true"{{ else }}""{{ end }}
+  {{- if .Values.gatewayScc.enabled }}
+  GATEWAY_SCC_CLUSTERROLE: {{ include "rovs-vpc-cni-lite.fullname" . }}-gateway-scc
+  {{- else }}
+  GATEWAY_SCC_CLUSTERROLE: ""
+  {{- end }}

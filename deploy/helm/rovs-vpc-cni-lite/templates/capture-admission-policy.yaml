@@ -1,0 +1,89 @@
+{{- if .Values.capture.enabled }}
+{{- $bff := printf "system:serviceaccount:%s:%s-bff" .Release.Namespace (include "rovs-vpc-cni-lite.fullname" .) }}
+# A traffic capture is an ephemeral container added to a virt-launcher pod by
+# the BFF. The policy judges two things: any ephemeral-container update made by
+# the BFF's service account (it must be on a virt-launcher pod and add only exact
+# capture containers), and any update to a virt-launcher pod by anyone (nobody
+# else may add a container). An exact capture container is: the capture image, the fixed tcpdump command under a
+# timeout of at most 3600 seconds, a filter made only of the allowed words, only
+# NET_RAW, no privilege, a read-only root, and no mounts, variables or target.
+# Containers already on the pod are not judged again. (Debug containers cannot
+# be added to a virt-launcher pod while this is on; a cluster admin who needs
+# one removes the policy binding first.)
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-capture
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/ephemeralcontainers"]
+  matchConditions:
+    - name: virt-launcher-pod
+      expression: >-
+        request.userInfo.username == '{{ $bff }}' ||
+        (has(object.metadata.labels) && 'kubevirt.io' in object.metadata.labels && object.metadata.labels['kubevirt.io'] == 'virt-launcher')
+  variables:
+    - name: launcher
+      expression: >-
+        has(object.metadata.labels) && 'kubevirt.io' in object.metadata.labels && object.metadata.labels['kubevirt.io'] == 'virt-launcher'
+    - name: isBFF
+      expression: "request.userInfo.username == '{{ $bff }}'"
+    - name: added
+      expression: >-
+        has(object.spec.ephemeralContainers) ?
+        object.spec.ephemeralContainers.filter(c,
+          !(has(oldObject.spec.ephemeralContainers) && oldObject.spec.ephemeralContainers.exists(o, o.name == c.name))) : []
+  validations:
+    - expression: "!variables.isBFF || variables.launcher"
+      message: "the console may add an ephemeral container only to a virt-launcher pod"
+    - expression: "size(variables.added) == 0 || variables.isBFF"
+      message: "only the console (BFF) may add an ephemeral container to a virt-launcher pod"
+    - expression: >-
+        variables.added.all(c, c.name.matches('^capture-[0-9]{1,12}$') && c.image == '{{ .Values.capture.image | default .Values.gateway.image }}')
+      message: "a virt-launcher pod accepts only a capture container, with the configured capture image"
+    - expression: >-
+        variables.added.all(c, has(c.command) && size(c.command) >= 14 && size(c.command) <= 21 &&
+          c.command[0] == 'timeout' && c.command[1].matches('^([1-9][0-9]{0,2}|[12][0-9]{3}|3[0-5][0-9]{2}|3600)$') &&
+          c.command[2] == 'tcpdump' && c.command[3] == '-n' && c.command[4] == '-l' && c.command[5] == '-tttt' &&
+          c.command[6] == '-s' && c.command[7] == '128' && c.command[8] == '-c' && c.command[9] == '100000' &&
+          c.command[10] == '-i' && c.command[11] == 'any' && c.command[12] == '-Z' && c.command[13] == 'root' &&
+          [14, 15, 16, 17, 18, 19, 20].all(i, i >= size(c.command) || c.command[i].matches('^(host|and|tcp|udp|icmp|port|[0-9]{1,5}|[0-9]{1,3}(\\.[0-9]{1,3}){3}|[0-9a-fA-F.]*:[0-9a-fA-F:.]*)$')) &&
+          (!has(c.args) || size(c.args) == 0))
+      message: "the capture command must be the fixed tcpdump command under a timeout of at most 3600 seconds, with a filter of allowed words"
+    - expression: >-
+        variables.added.all(c, has(c.securityContext) &&
+          (!has(c.securityContext.privileged) || c.securityContext.privileged == false) &&
+          has(c.securityContext.runAsUser) && c.securityContext.runAsUser == 0 &&
+          has(c.securityContext.runAsNonRoot) && c.securityContext.runAsNonRoot == false &&
+          has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation == false &&
+          has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem == true &&
+          has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'RuntimeDefault' &&
+          !has(c.securityContext.seLinuxOptions) && (!has(c.securityContext.procMount) || c.securityContext.procMount == 'Default') &&
+          has(c.securityContext.capabilities) &&
+          has(c.securityContext.capabilities.drop) && c.securityContext.capabilities.drop == ['ALL'] &&
+          has(c.securityContext.capabilities.add) && c.securityContext.capabilities.add == ['NET_RAW'])
+      message: "a capture container must drop all capabilities, add only NET_RAW, not be privileged, and have a read-only root"
+    - expression: >-
+        variables.added.all(c, (!has(c.volumeMounts) || size(c.volumeMounts) == 0) && (!has(c.volumeDevices) || size(c.volumeDevices) == 0) &&
+          (!has(c.env) || size(c.env) == 0) && (!has(c.envFrom) || size(c.envFrom) == 0) &&
+          (!has(c.ports) || size(c.ports) == 0) && (!has(c.targetContainerName) || c.targetContainerName == '') &&
+          (!has(c.workingDir) || c.workingDir == '') && !has(c.lifecycle))
+      message: "a capture container may not have mounts, variables, ports, a target container, a working directory or hooks"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-capture
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "rovs-vpc-cni-lite.fullname" . }}-capture
+  validationActions: [Deny]
+{{- end }}

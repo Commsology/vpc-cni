@@ -1,0 +1,62 @@
+{{- if .Values.gatewayScc.enabled }}
+# Grants use of the SCC the VPCNetworkGateway router pod needs (init container
+# privileged, router container NET_ADMIN/NET_RAW/NET_BIND_SERVICE).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-gateway-scc
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - security.openshift.io
+    resources:
+      - securitycontextconstraints
+    resourceNames:
+      - {{ .Values.gatewayScc.sccName }}
+    verbs:
+      - use
+{{- end }}
+---
+# Only the operator may use the router SCC. Router pods ask for it by the
+# openshift.io/required-scc annotation, and the SCC admission checks the
+# requesting user (the operator), not the pod's service account. Granting it to
+# a per-namespace service account would let namespace editors impersonate that
+# account and run privileged pods.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-gateway-scc
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-gateway-scc
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rovs-vpc-cni-lite.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- if and .Values.traceflow.probe.enabled .Values.gatewayScc.enabled }}
+---
+# The real test packet runs ping or nc in a router pod as the BFF's account.
+# OpenShift refuses an exec into a pod whose security context constraint the
+# caller cannot use ("the pod's security context exceeds your permissions"), so
+# the BFF account gets use of the router SCC too. It holds no right to create or
+# update pods, so the grant admits no pod; the traceprobe policy limits what it
+# may exec.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-gateway-scc-exec
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-gateway-scc
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff
+    namespace: {{ .Release.Namespace }}
+{{- end }}

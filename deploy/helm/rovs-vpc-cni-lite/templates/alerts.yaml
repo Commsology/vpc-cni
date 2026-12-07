@@ -1,0 +1,118 @@
+{{- if .Values.alerts.enabled }}
+# Alert rules for the gateways, gateway high availability and the multi-site
+# links. Needs the monitoring stack that supplies the PrometheusRule kind.
+#
+# The gateway_* rules read what the router sidecar exports, so they need
+# gatewayMetrics.podMonitor.enabled (or the operator-made PodMonitors) and
+# spec.metrics.enabled on the gateway. The HA, site link and site VPN rules read
+# the operator's own metrics, so they fire only when something scrapes the
+# operator (see the metrics-reader role).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-alerts
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: rovs-vpc-cni-lite.gateway
+      rules:
+        - alert: GatewayConntrackHigh
+          expr: >-
+            max by (namespace, pod) (gateway_conntrack_entries)
+            / max by (namespace, pod) (gateway_conntrack_max > 0)
+            > {{ .Values.alerts.conntrackWarnRatio }}
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Gateway {{ "{{ $labels.namespace }}/{{ $labels.pod }}" }} connection table is filling"
+            description: "The connection tracking table of {{ "{{ $labels.pod }}" }} is above {{ mulf .Values.alerts.conntrackWarnRatio 100 }} % full. New connections are dropped when it is full."
+        - alert: GatewayConntrackFull
+          expr: >-
+            max by (namespace, pod) (gateway_conntrack_entries)
+            / max by (namespace, pod) (gateway_conntrack_max > 0)
+            > {{ .Values.alerts.conntrackCriticalRatio }}
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Gateway {{ "{{ $labels.namespace }}/{{ $labels.pod }}" }} connection table is nearly full"
+            description: "The connection tracking table of {{ "{{ $labels.pod }}" }} is above {{ mulf .Values.alerts.conntrackCriticalRatio 100 }} % full. New connections are being dropped or are about to be."
+        - alert: GatewayInterfaceErrors
+          expr: >-
+            sum by (namespace, pod, interface) (
+              rate(gateway_interface_rx_errors_total[10m])
+              + rate(gateway_interface_tx_errors_total[10m])
+              + rate(gateway_interface_rx_dropped_total[10m])
+              + rate(gateway_interface_tx_dropped_total[10m])
+            ) > {{ .Values.alerts.interfaceErrorsPerSecond }}
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Gateway {{ "{{ $labels.namespace }}/{{ $labels.pod }}" }} interface {{ "{{ $labels.interface }}" }} has errors or drops"
+            description: "{{ "{{ $labels.interface }}" }} on {{ "{{ $labels.pod }}" }} has had errors or dropped packets for 10 minutes."
+        - alert: GatewayRestarted
+          expr: resets(gateway_uptime_seconds[30m]) > 1
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Gateway {{ "{{ $labels.namespace }}/{{ $labels.pod }}" }} restarted more than once in 30 minutes"
+            description: "The router in {{ "{{ $labels.pod }}" }} keeps restarting. Look at the pod's events and logs."
+        - alert: GatewayMetricsMissing
+          expr: up{pod=~"vngb?-.*"} == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Gateway {{ "{{ $labels.namespace }}/{{ $labels.pod }}" }} metrics cannot be read"
+            description: "The metrics of {{ "{{ $labels.pod }}" }} have not been scraped for 10 minutes, so the console cannot show its health."
+    - name: rovs-vpc-cni-lite.operator
+      rules:
+        - alert: GatewayHAStandbyNotReady
+          expr: vng_ha_standby_ready == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Gateway {{ "{{ $labels.namespace }}/{{ $labels.gateway }}" }} has no ready standby"
+            description: "The standby member of {{ "{{ $labels.gateway }}" }} has not answered its probe for 10 minutes. A failure of the active member would not be covered."
+        - alert: SiteLinkDown
+          expr: site_link_healthy == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Site link {{ "{{ $labels.site }}" }} is down"
+            description: "Not both connections of the link of site {{ "{{ $labels.site }}" }} are attached."
+        - alert: SiteVPNConnectionDown
+          expr: vsv_connection_up == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Site VPN connection {{ "{{ $labels.namespace }}/{{ $labels.name }}" }} ({{ "{{ $labels.connection }}" }}) is down"
+            description: "The site VPN connection has been down for 5 minutes."
+{{- if .Values.alerts.scheduledTraces.enabled }}
+    - name: rovs-vpc-cni-lite.saved-traces
+      rules:
+        - alert: SavedTraceBlocked
+          expr: scheduled_trace_blocked == 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Saved trace {{ "{{ $labels.trace }}" }} finds the path blocked"
+            description: "The saved trace {{ "{{ $labels.trace }}" }} has found its path blocked for 5 minutes. Run the same trace in the console to see which hop denies it."
+        - alert: SavedTraceFailed
+          expr: scheduled_trace_failed == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Saved trace {{ "{{ $labels.trace }}" }} cannot run"
+            description: "The saved trace {{ "{{ $labels.trace }}" }} has failed to run for 15 minutes (a name that no longer exists, or the cluster or VPC data cannot be read), so it is not watching its path."
+{{- end }}
+{{- end }}

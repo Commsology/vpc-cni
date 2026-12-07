@@ -1,0 +1,13 @@
+# Bind this role to whatever scrapes the operator's metrics. Nothing is bound by
+# default: the metrics endpoint answers only a caller that may get /metrics.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-metrics-reader
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+rules:
+  - nonResourceURLs:
+      - /metrics
+    verbs:
+      - get

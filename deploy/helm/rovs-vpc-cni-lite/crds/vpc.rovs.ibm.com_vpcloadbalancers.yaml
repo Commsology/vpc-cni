@@ -1,0 +1,582 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: vpcloadbalancers.vpc.rovs.ibm.com
+spec:
+  group: vpc.rovs.ibm.com
+  names:
+    kind: VPCLoadBalancer
+    listKind: VPCLoadBalancerList
+    plural: vpcloadbalancers
+    shortNames:
+    - vlb
+    singular: vpcloadbalancer
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .spec.exposure
+      name: Exposure
+      type: string
+    - jsonPath: .status.engine
+      name: Engine
+      type: string
+    - jsonPath: .status.vpcLoadBalancer.hostname
+      name: Address
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: VPCLoadBalancer is a load balancer whose pools follow VMs by
+          label.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: VPCLoadBalancerSpec is the desired load balancer.
+            properties:
+              engine:
+                default: auto
+                description: Engine is the data plane. auto picks one from exposure
+                  and protocols.
+                enum:
+                - auto
+                - vpc-alb
+                - gateway
+                type: string
+              exposure:
+                description: |-
+                  Exposure says who connects. Only public creates a public address. It has
+                  no default, so an omission cannot put a VM on the internet.
+                enum:
+                - public
+                - vpc
+                - segment
+                type: string
+              listeners:
+                items:
+                  description: LBListener is one port the load balancer answers on.
+                  properties:
+                    idleTimeoutSeconds:
+                      format: int32
+                      type: integer
+                    maxConnections:
+                      format: int32
+                      type: integer
+                    name:
+                      minLength: 1
+                      type: string
+                    pool:
+                      description: Pool is the default pool.
+                      minLength: 1
+                      type: string
+                    port:
+                      format: int32
+                      maximum: 65535
+                      minimum: 1
+                      type: integer
+                    protocol:
+                      enum:
+                      - tcp
+                      - udp
+                      - http
+                      - https
+                      type: string
+                    rules:
+                      items:
+                        description: LBRule is one L7 rule of an http or https listener.
+                          Rules run in order.
+                        properties:
+                          action:
+                            enum:
+                            - forward
+                            - redirect
+                            - reject
+                            type: string
+                          match:
+                            description: LBMatch is what an L7 rule matches. Every
+                              field that is set must match.
+                            properties:
+                              header:
+                                description: Header is a header name; HeaderValue
+                                  is the value it must have.
+                                type: string
+                              headerValue:
+                                type: string
+                              host:
+                                type: string
+                              path:
+                                type: string
+                            type: object
+                          name:
+                            minLength: 1
+                            type: string
+                          pool:
+                            description: Pool is the pool a forward rule sends to.
+                            type: string
+                          redirectCode:
+                            format: int32
+                            type: integer
+                          redirectURL:
+                            description: RedirectURL and RedirectCode are for a redirect
+                              rule.
+                            type: string
+                        required:
+                        - action
+                        - match
+                        - name
+                        type: object
+                      type: array
+                    tls:
+                      description: LBTLS is the certificate of an https listener.
+                      properties:
+                        secretRef:
+                          description: SecretRef names a TLS Secret in this namespace
+                            (gateway engine only).
+                          type: string
+                        secretsManagerCRN:
+                          description: SecretsManagerCRN is the certificate in Secrets
+                            Manager (VPC engines).
+                          type: string
+                      type: object
+                  required:
+                  - name
+                  - pool
+                  - port
+                  - protocol
+                  type: object
+                minItems: 1
+                type: array
+              placement:
+                description: LBPlacement says where the load balancer's address lives.
+                properties:
+                  gateway:
+                    description: Gateway is the VPCNetworkGateway that runs the gateway
+                      engine.
+                    type: string
+                  network:
+                    description: Network is the CUDN whose VPC subnet hosts a VPC
+                      load balancer.
+                    type: string
+                  subnetID:
+                    description: |-
+                      SubnetID is a VPC subnet in the operator's VPC that hosts a VPC load
+                      balancer. Set exactly one of network or subnetID.
+                    type: string
+                  vip:
+                    description: VIP is the virtual address on the segment (segment
+                      exposure).
+                    type: string
+                type: object
+              pools:
+                items:
+                  description: LBPool is a set of members and how traffic is spread
+                    over them.
+                  properties:
+                    algorithm:
+                      default: round_robin
+                      enum:
+                      - round_robin
+                      - weighted_round_robin
+                      - least_connections
+                      type: string
+                    backupPool:
+                      description: BackupPool is used when no member is healthy (gateway
+                        engine only).
+                      type: string
+                    members:
+                      description: LBMembers says which VMs are in a pool.
+                      properties:
+                        network:
+                          description: Network is the CUDN of the VM interface that
+                            supplies the address.
+                          minLength: 1
+                          type: string
+                        port:
+                          format: int32
+                          maximum: 65535
+                          minimum: 1
+                          type: integer
+                        selector:
+                          description: Selector picks VMs in this namespace by label.
+                          properties:
+                            matchExpressions:
+                              description: matchExpressions is a list of label selector
+                                requirements. The requirements are ANDed.
+                              items:
+                                description: |-
+                                  A label selector requirement is a selector that contains values, a key, and an operator that
+                                  relates the key and values.
+                                properties:
+                                  key:
+                                    description: key is the label key that the selector
+                                      applies to.
+                                    type: string
+                                  operator:
+                                    description: |-
+                                      operator represents a key's relationship to a set of values.
+                                      Valid operators are In, NotIn, Exists and DoesNotExist.
+                                    type: string
+                                  values:
+                                    description: |-
+                                      values is an array of string values. If the operator is In or NotIn,
+                                      the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                      the values array must be empty. This array is replaced during a strategic
+                                      merge patch.
+                                    items:
+                                      type: string
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                required:
+                                - key
+                                - operator
+                                type: object
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            matchLabels:
+                              additionalProperties:
+                                type: string
+                              description: |-
+                                matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                operator is "In", and the values array contains only "value". The requirements are ANDed.
+                              type: object
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        static:
+                          items:
+                            description: LBStaticMember is a fixed address in a pool.
+                            properties:
+                              address:
+                                type: string
+                              port:
+                                format: int32
+                                type: integer
+                              weight:
+                                format: int32
+                                type: integer
+                            required:
+                            - address
+                            type: object
+                          type: array
+                        weight:
+                          description: Weight of each VM member; default 50.
+                          format: int32
+                          maximum: 100
+                          minimum: 0
+                          type: integer
+                      required:
+                      - network
+                      - port
+                      - selector
+                      type: object
+                    monitor:
+                      description: LBMonitor is a pool's health check.
+                      properties:
+                        expectedCodes:
+                          description: ExpectedCodes, for example "200-299".
+                          type: string
+                        intervalSeconds:
+                          format: int32
+                          type: integer
+                        maxRetries:
+                          format: int32
+                          type: integer
+                        path:
+                          type: string
+                        port:
+                          format: int32
+                          type: integer
+                        timeoutSeconds:
+                          format: int32
+                          type: integer
+                        type:
+                          enum:
+                          - tcp
+                          - http
+                          - https
+                          - udp
+                          type: string
+                      required:
+                      - type
+                      type: object
+                    name:
+                      minLength: 1
+                      type: string
+                    persistence:
+                      enum:
+                      - none
+                      - source_ip
+                      - cookie
+                      type: string
+                    protocol:
+                      enum:
+                      - tcp
+                      - udp
+                      - http
+                      - https
+                      type: string
+                    proxyProtocol:
+                      enum:
+                      - none
+                      - v1
+                      - v2
+                      type: string
+                  required:
+                  - members
+                  - monitor
+                  - name
+                  - protocol
+                  type: object
+                minItems: 1
+                type: array
+              securityGroupIDs:
+                description: |-
+                  SecurityGroupIDs go on a VPC load balancer. They must be in the
+                  operator's VPC.
+                items:
+                  type: string
+                type: array
+              sourceNAT:
+                description: SourceNAT is automap or transparent (gateway engine only).
+                enum:
+                - automap
+                - transparent
+                type: string
+            required:
+            - exposure
+            - listeners
+            - placement
+            - pools
+            type: object
+            x-kubernetes-validations:
+            - message: set exactly one of placement.network or placement.subnetID
+              rule: self.exposure == 'segment' || has(self.placement.gateway) || has(self.placement.network)
+                != has(self.placement.subnetID)
+          status:
+            description: VPCLoadBalancerStatus is the observed state.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              engine:
+                description: Engine is the data plane in use.
+                type: string
+              gateway:
+                description: Gateway is set for the gateway engine.
+                properties:
+                  address:
+                    description: |-
+                      Address is the VIP, the gateway's address on the network, or its
+                      floating IP for a public load balancer.
+                    type: string
+                  name:
+                    description: Name is the VPCNetworkGateway.
+                    type: string
+                  reachable:
+                    description: 'Reachable says who can reach the address: segment,
+                      vpc or internet.'
+                    type: string
+                required:
+                - name
+                type: object
+              message:
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                type: string
+              pools:
+                items:
+                  description: LBPoolStatus lists a pool's members.
+                  properties:
+                    members:
+                      items:
+                        description: LBMemberStatus is one member and its health.
+                        properties:
+                          address:
+                            type: string
+                          health:
+                            description: Health is ok, faulted or unknown.
+                            type: string
+                          port:
+                            format: int32
+                            type: integer
+                          vm:
+                            description: VM is the VPCVirtualMachine name; empty for
+                              a static member.
+                            type: string
+                          weight:
+                            format: int32
+                            type: integer
+                        required:
+                        - address
+                        - health
+                        - port
+                        - weight
+                        type: object
+                      type: array
+                    name:
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+              tenant:
+                description: |-
+                  Tenant records what the operator admitted for this load balancer on
+                  behalf of a tenant. Only the operator writes it.
+                properties:
+                  counts:
+                    description: Counts is what this object holds against the tenant's
+                      quota.
+                    properties:
+                      floatingIPs:
+                        format: int32
+                        type: integer
+                      gateways:
+                        format: int32
+                        type: integer
+                      loadBalancers:
+                        description: |-
+                          LoadBalancers counts VPC load balancers only. A gateway-engine load
+                          balancer makes no VPC resource and counts zero.
+                        format: int32
+                        type: integer
+                      networks:
+                        description: |-
+                          Networks counts the networks the tenant made itself, from the networks
+                          that carry its tenant label.
+                        format: int32
+                        type: integer
+                      publicAddressRanges:
+                        format: int32
+                        type: integer
+                      siteVPNs:
+                        description: 'SiteVPNs counts VPC VPN gateways: site VPNs
+                          run by the VPC service.'
+                        format: int32
+                        type: integer
+                      vms:
+                        format: int32
+                        type: integer
+                      vnis:
+                        format: int32
+                        type: integer
+                    type: object
+                  tenant:
+                    description: Tenant is the name of the Tenant the object was admitted
+                      under.
+                    type: string
+                required:
+                - counts
+                - tenant
+                type: object
+              vpcLoadBalancer:
+                description: LBVPCStatus is the VPC load balancer as the VPC reports
+                  it.
+                properties:
+                  hostname:
+                    type: string
+                  id:
+                    type: string
+                  listeners:
+                    items:
+                      type: string
+                    type: array
+                  name:
+                    type: string
+                  privateIPs:
+                    items:
+                      type: string
+                    type: array
+                  provisioningStatus:
+                    type: string
+                  publicIPs:
+                    items:
+                      type: string
+                    type: array
+                type: object
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

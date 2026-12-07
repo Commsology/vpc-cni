@@ -1,0 +1,79 @@
+{{- if .Values.capture.enabled }}
+# SCC for the BFF account when it adds a capture container to a virt-launcher
+# pod. OpenShift judges the WHOLE pod against the SCCs the requester may use,
+# not only the new container, so this SCC must also admit the pod KubeVirt built:
+# user 107, the localhost seccomp profile, fsGroup 107, NET_BIND_SERVICE on the
+# compute container. It is the kubevirt-controller SCC plus NET_RAW for the
+# capture container. No users are listed: the capture-scc ClusterRole (`use`) is
+# bound to the BFF service account only, and the BFF holds no right to create
+# pods, so it can reach a pod only through pods/ephemeralcontainers, which the
+# capture admission policy limits to an exact capture container on a
+# virt-launcher pod.
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-capture
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+allowPrivilegedContainer: false
+allowPrivilegeEscalation: true
+allowedCapabilities:
+  - NET_RAW
+  - NET_BIND_SERVICE
+  - SYS_NICE
+defaultAddCapabilities: null
+requiredDropCapabilities: null
+allowHostDirVolumePlugin: false
+allowHostIPC: false
+allowHostNetwork: false
+allowHostPID: false
+allowHostPorts: false
+readOnlyRootFilesystem: false
+runAsUser:
+  type: RunAsAny
+seLinuxContext:
+  type: RunAsAny
+fsGroup:
+  type: RunAsAny
+supplementalGroups:
+  type: RunAsAny
+seccompProfiles:
+  - runtime/default
+  - unconfined
+  - localhost/kubevirt/kubevirt.json
+volumes:
+  - configMap
+  - downwardAPI
+  - emptyDir
+  - ephemeral
+  - persistentVolumeClaim
+  - projected
+  - secret
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-capture-scc
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [security.openshift.io]
+    resources: [securitycontextconstraints]
+    resourceNames: [{{ include "rovs-vpc-cni-lite.fullname" . }}-capture]
+    verbs: [use]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-capture-scc
+  labels:
+    {{- include "rovs-vpc-cni-lite.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "rovs-vpc-cni-lite.fullname" . }}-capture-scc
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rovs-vpc-cni-lite.fullname" . }}-bff
+    namespace: {{ .Release.Namespace }}
+{{- end }}

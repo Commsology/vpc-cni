@@ -1,0 +1,1587 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: vpcnetworkgateways.vpc.rovs.ibm.com
+spec:
+  group: vpc.rovs.ibm.com
+  names:
+    kind: VPCNetworkGateway
+    listKind: VPCNetworkGatewayList
+    plural: vpcnetworkgateways
+    shortNames:
+    - vng
+    singular: vpcnetworkgateway
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.uplinkVNIID
+      name: Uplink
+      priority: 1
+      type: boolean
+    - jsonPath: .status.podReady
+      name: PodReady
+      type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          VPCNetworkGateway is the Schema for the vpcnetworkgateways API.
+          It is a combined gateway and router resource that manages both the VPC API
+          resources (VNI, floating IP, VPC routes) and the router pod lifecycle.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              VPCNetworkGatewaySpec defines the desired state of a VPCNetworkGateway.
+              It merges the concepts of VPCGateway (VPC API resources) and VPCRouter
+              (pod lifecycle) into a single resource.
+            properties:
+              dhcp:
+                description: DHCP controls DHCP server functionality on the gateway
+                  router pod.
+                properties:
+                  autoReservations:
+                    default: false
+                    description: |-
+                      AutoReservations enables automatic DHCP reservations from VM annotations.
+                      When true, the router reconciler watches VMs and auto-populates MAC→IP
+                      reservations from vpc.rovs.ibm.com/network-interfaces annotations.
+                    type: boolean
+                  dns:
+                    description: DNS configures DNS settings for DHCP responses.
+                    properties:
+                      localDomain:
+                        description: LocalDomain sets the local domain name for DHCP
+                          clients.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                      nameservers:
+                        description: Nameservers is a list of DNS server IP addresses
+                          (DHCP option 6).
+                        items:
+                          maxLength: 15
+                          pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                          type: string
+                        maxItems: 8
+                        type: array
+                      searchDomains:
+                        description: SearchDomains is a list of DNS search domains
+                          (DHCP option 119).
+                        items:
+                          maxLength: 253
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                          type: string
+                        maxItems: 3
+                        type: array
+                    type: object
+                  enabled:
+                    default: false
+                    description: Enabled controls whether the router acts as a DHCP
+                      server.
+                    type: boolean
+                  leasePersistence:
+                    description: LeasePersistence configures persistent storage for
+                      DHCP lease files.
+                    properties:
+                      enabled:
+                        default: false
+                        description: Enabled controls whether DHCP leases are persisted
+                          across pod restarts.
+                        type: boolean
+                      storageClassName:
+                        description: StorageClassName is the StorageClass to use.
+                          Empty string uses the cluster default.
+                        type: string
+                      storageSize:
+                        default: 100Mi
+                        description: StorageSize is the PVC size for lease storage.
+                        type: string
+                    required:
+                    - enabled
+                    type: object
+                  leaseTime:
+                    description: |-
+                      LeaseTime is the default DHCP lease duration (e.g. "12h", "1h", "30m").
+                      Defaults to "12h" if not specified.
+                    maxLength: 12
+                    pattern: ^([0-9]{1,9}[mhdw]?|infinite)$
+                    type: string
+                  options:
+                    description: Options configures additional DHCP options.
+                    properties:
+                      bootFile:
+                        description: BootFile is the boot file name for network boot
+                          (DHCP option 67).
+                        maxLength: 128
+                        type: string
+                      custom:
+                        description: Custom is a list of raw dnsmasq --dhcp-option
+                          values for passthrough.
+                        items:
+                          maxLength: 128
+                          pattern: ^(dhcp-option=)?(option6?:[a-z][a-z0-9-]*|[0-9]{1,3})(,[A-Za-z0-9._:/-]+)*$
+                          type: string
+                        type: array
+                      domainName:
+                        description: DomainName is the domain name sent to clients
+                          (DHCP option 15).
+                        maxLength: 253
+                        type: string
+                      mtu:
+                        description: MTU sets the interface MTU for DHCP clients (DHCP
+                          option 26).
+                        format: int32
+                        maximum: 65535
+                        minimum: 68
+                        type: integer
+                      ntpServers:
+                        description: NTPServers is a list of NTP server addresses
+                          (DHCP option 42).
+                        items:
+                          maxLength: 253
+                          pattern: ^[A-Za-z0-9.-]+$
+                          type: string
+                        maxItems: 3
+                        type: array
+                      router:
+                        description: Router overrides the default gateway (DHCP option
+                          3).
+                        maxLength: 15
+                        pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                        type: string
+                      routes:
+                        description: Routes are classless static routes sent to clients
+                          (DHCP option 121).
+                        items:
+                          description: ClasslessRoute is one route sent to DHCP clients
+                            in option 121.
+                          properties:
+                            destination:
+                              description: Destination is the network the route reaches,
+                                as an IPv4 CIDR.
+                              maxLength: 18
+                              pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$
+                              type: string
+                            via:
+                              description: Via is the next hop.
+                              maxLength: 15
+                              pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                              type: string
+                          required:
+                          - destination
+                          - via
+                          type: object
+                        maxItems: 16
+                        type: array
+                      tftpServer:
+                        description: |-
+                          TFTPServer is the boot server for network boot (DHCP option 66): an IPv4
+                          address or a name.
+                        maxLength: 253
+                        type: string
+                    type: object
+                required:
+                - enabled
+                type: object
+              dns:
+                description: DNS configures the DNS forwarder on the gateway's segments.
+                properties:
+                  cacheSize:
+                    description: CacheSize is the number of cached names. Defaults
+                      to 1000; 0 turns the cache off.
+                    format: int32
+                    maximum: 10000
+                    minimum: 0
+                    type: integer
+                  domain:
+                    description: |-
+                      Domain is the local domain for VM names. Unknown names under it get
+                      NXDOMAIN and are not sent upstream.
+                    maxLength: 253
+                    type: string
+                  enabled:
+                    default: false
+                    description: Enabled turns the forwarder on.
+                    type: boolean
+                  publish:
+                    description: |-
+                      Publish also writes the names of bound VMs into an IBM Cloud DNS
+                      Services private zone, so VPC resources outside the cluster can resolve
+                      them. The operator's service ID needs the Manager role on the instance.
+                      Only the names of bound VMs are published (the same ones dnsmasq answers
+                      for), and only records the operator made are changed or removed.
+                    properties:
+                      instanceID:
+                        description: InstanceID is the DNS Services instance (its
+                          GUID).
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      zoneID:
+                        description: ZoneID is the private zone's ID. A VM named vm1
+                          becomes vm1.<zone name>.
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                    required:
+                    - instanceID
+                    - zoneID
+                    type: object
+                  registerVMs:
+                    description: |-
+                      RegisterVMs answers for the names of bound VMs as <hostname>.<domain>.
+                      Defaults to true.
+                    type: boolean
+                  upstream:
+                    description: |-
+                      Upstream are the servers for the default zone (at most 3). Empty means
+                      the operator's resolvers (VPC_DNS_SERVERS, or the VPC's advertised ones).
+                    items:
+                      maxLength: 15
+                      pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                      type: string
+                    maxItems: 3
+                    type: array
+                  zones:
+                    description: Zones send names under a suffix to other servers.
+                    items:
+                      description: DNSZone sends names under Name to Servers.
+                      properties:
+                        name:
+                          description: Name is the FQDN suffix, for example corp.example.com.
+                          maxLength: 253
+                          type: string
+                        servers:
+                          description: Servers are the IPv4 addresses to ask (1 to
+                            3).
+                          items:
+                            maxLength: 15
+                            pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                            type: string
+                          maxItems: 3
+                          minItems: 1
+                          type: array
+                      required:
+                      - name
+                      - servers
+                      type: object
+                    maxItems: 32
+                    type: array
+                required:
+                - enabled
+                type: object
+              firewall:
+                description: Firewall defines firewall rules for the gateway.
+                properties:
+                  enabled:
+                    default: false
+                    description: Enabled controls whether the firewall is active.
+                    type: boolean
+                  rules:
+                    description: |-
+                      Rules are the firewall rules. They apply lowest priority first; rules
+                      with the same priority apply in list order.
+                    items:
+                      description: FirewallRule defines a single firewall rule.
+                      properties:
+                        action:
+                          description: Action is the action to take when the rule
+                            matches.
+                          enum:
+                          - allow
+                          - deny
+                          type: string
+                        destination:
+                          description: Destination is the destination CIDR or address
+                            to match.
+                          maxLength: 18
+                          pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$
+                          type: string
+                        direction:
+                          description: Direction is the traffic direction this rule
+                            applies to.
+                          enum:
+                          - ingress
+                          - egress
+                          type: string
+                        name:
+                          description: Name is the human-readable name of this rule.
+                          minLength: 1
+                          type: string
+                        port:
+                          description: Port is the port number to match (for TCP/UDP).
+                          format: int32
+                          maximum: 65535
+                          minimum: 1
+                          type: integer
+                        priority:
+                          default: 100
+                          description: Priority controls the evaluation order (lower
+                            = higher priority).
+                          format: int32
+                          type: integer
+                        protocol:
+                          default: any
+                          description: Protocol is the IP protocol to match.
+                          enum:
+                          - tcp
+                          - udp
+                          - icmp
+                          - any
+                          type: string
+                        source:
+                          description: Source is the source CIDR or address to match.
+                          maxLength: 18
+                          pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$
+                          type: string
+                      required:
+                      - action
+                      - direction
+                      - name
+                      - priority
+                      - protocol
+                      type: object
+                    type: array
+                required:
+                - enabled
+                type: object
+              highAvailability:
+                description: |-
+                  HighAvailability makes the gateway run an active and a standby router pod
+                  on two different workers. The operator decides which one is active.
+                properties:
+                  failback:
+                    description: |-
+                      Failback is "Manual" (default) or "Auto". Manual keeps the new active
+                      until an admin switches back. Auto switches back once the preferred
+                      member has been healthy for 5 minutes.
+                    enum:
+                    - Manual
+                    - Auto
+                    type: string
+                  mode:
+                    description: |-
+                      Mode is "ActiveStandby". "ActiveActive" is rejected: a floating IP, a
+                      public address range and NAT can only be active/standby on VPC.
+                    enum:
+                    - ActiveStandby
+                    type: string
+                  preferredMember:
+                    description: |-
+                      PreferredMember is 0 or 1. It is the first active member and the member
+                      Failback Auto returns to.
+                    format: int32
+                    maximum: 1
+                    minimum: 0
+                    type: integer
+                  stateSync:
+                    description: StateSync copies NAT connection state to the standby.
+                      On by default.
+                    properties:
+                      enabled:
+                        type: boolean
+                    required:
+                    - enabled
+                    type: object
+                  timing:
+                    description: 'Timing sets the failure detector. Defaults: 1s heartbeat,
+                      3 misses.'
+                    properties:
+                      failureThreshold:
+                        description: FailureThreshold is how many missed probes mark
+                          a member Down. Minimum 2.
+                        format: int32
+                        type: integer
+                      heartbeatInterval:
+                        description: HeartbeatInterval is the time between probes
+                          of each member. Minimum 500ms.
+                        type: string
+                    type: object
+                required:
+                - mode
+                type: object
+              metrics:
+                description: Metrics configures the optional metrics exporter sidecar.
+                properties:
+                  enabled:
+                    description: Enabled controls whether the metrics exporter sidecar
+                      is injected.
+                    type: boolean
+                  port:
+                    description: |-
+                      Port is the TCP port the sidecar listens on.
+                      Defaults to 9100 if not specified.
+                    format: int32
+                    maximum: 65535
+                    minimum: 0
+                    type: integer
+                required:
+                - enabled
+                type: object
+              nat:
+                description: NAT defines SNAT/DNAT/NoNAT rules for the gateway.
+                properties:
+                  dnat:
+                    description: DNAT defines destination NAT rules.
+                    items:
+                      description: DNATRule defines a destination NAT rule.
+                      properties:
+                        externalAddress:
+                          description: ExternalAddress is the external address to
+                            match. If empty, matches the gateway's floating IP.
+                          maxLength: 15
+                          pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                          type: string
+                        externalPort:
+                          description: ExternalPort is the external port to match.
+                          format: int32
+                          maximum: 65535
+                          minimum: 1
+                          type: integer
+                        internalAddress:
+                          description: InternalAddress is the internal address to
+                            forward to.
+                          maxLength: 15
+                          minLength: 1
+                          pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                          type: string
+                        internalPort:
+                          description: InternalPort is the internal port to forward
+                            to.
+                          format: int32
+                          maximum: 65535
+                          minimum: 1
+                          type: integer
+                        priority:
+                          default: 50
+                          description: Priority controls the evaluation order (lower
+                            = higher priority).
+                          format: int32
+                          type: integer
+                        protocol:
+                          default: tcp
+                          description: Protocol is the IP protocol for the DNAT rule.
+                          enum:
+                          - tcp
+                          - udp
+                          type: string
+                      required:
+                      - externalPort
+                      - internalAddress
+                      - internalPort
+                      - priority
+                      - protocol
+                      type: object
+                    type: array
+                  noNAT:
+                    description: NoNAT defines exceptions to NAT processing.
+                    items:
+                      description: NoNATRule defines an exception to NAT processing.
+                      properties:
+                        destination:
+                          description: Destination is the destination CIDR to exempt
+                            from NAT.
+                          maxLength: 18
+                          minLength: 1
+                          pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$
+                          type: string
+                        priority:
+                          default: 10
+                          description: Priority controls the evaluation order (lower
+                            = higher priority).
+                          format: int32
+                          type: integer
+                        source:
+                          description: Source is the source CIDR to exempt from NAT.
+                          maxLength: 18
+                          minLength: 1
+                          pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$
+                          type: string
+                      required:
+                      - destination
+                      - priority
+                      - source
+                      type: object
+                    type: array
+                  oneToOne:
+                    description: |-
+                      OneToOne gives a VM its own public address from the gateway's public
+                      address range: everything sent to the external address reaches the VM, and
+                      everything the VM sends leaves from the external address.
+                    items:
+                      description: OneToOneRule maps one public address to one VM
+                        address, in both directions.
+                      properties:
+                        externalAddress:
+                          description: |-
+                            ExternalAddress is the public address. It must be inside the gateway's
+                            public address range and must not be the range's base address, which stays
+                            the shared address for VMs without a mapping.
+                          maxLength: 15
+                          pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                          type: string
+                        internalAddress:
+                          description: InternalAddress is the VM's address on one
+                            of the gateway's networks.
+                          maxLength: 15
+                          pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                          type: string
+                      required:
+                      - externalAddress
+                      - internalAddress
+                      type: object
+                    type: array
+                  snat:
+                    description: SNAT defines source NAT rules.
+                    items:
+                      description: SNATRule defines a source NAT rule.
+                      properties:
+                        priority:
+                          default: 100
+                          description: Priority controls the evaluation order (lower
+                            = higher priority).
+                          format: int32
+                          type: integer
+                        source:
+                          description: Source is the source CIDR to match for SNAT.
+                          maxLength: 18
+                          minLength: 1
+                          pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$
+                          type: string
+                        translatedAddress:
+                          description: |-
+                            TranslatedAddress is the address to translate the source to.
+                            If empty, the gateway's floating IP is used.
+                          maxLength: 15
+                          pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                          type: string
+                      required:
+                      - priority
+                      - source
+                      type: object
+                    type: array
+                type: object
+              networks:
+                description: Networks are the LocalNet CUDNs/UDNs the router pod attaches
+                  to.
+                items:
+                  description: NetworkAttachment defines a LocalNet CUDN or UDN that
+                    the gateway router pod attaches to.
+                  properties:
+                    address:
+                      description: Address is the router's IP in CIDR notation on
+                        this network (e.g. "10.240.64.1/24").
+                      maxLength: 18
+                      minLength: 1
+                      pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$
+                      type: string
+                    dhcp:
+                      description: DHCP provides per-network DHCP overrides.
+                      properties:
+                        dns:
+                          description: DNS overrides the global DNS settings for this
+                            network.
+                          properties:
+                            localDomain:
+                              description: LocalDomain sets the local domain name
+                                for DHCP clients.
+                              maxLength: 253
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                              type: string
+                            nameservers:
+                              description: Nameservers is a list of DNS server IP
+                                addresses (DHCP option 6).
+                              items:
+                                maxLength: 15
+                                pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                                type: string
+                              maxItems: 8
+                              type: array
+                            searchDomains:
+                              description: SearchDomains is a list of DNS search domains
+                                (DHCP option 119).
+                              items:
+                                maxLength: 253
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                              maxItems: 3
+                              type: array
+                          type: object
+                        enabled:
+                          description: Enabled overrides the global DHCP enabled setting
+                            for this network.
+                          type: boolean
+                        leaseTime:
+                          description: LeaseTime overrides the global lease duration
+                            for this network.
+                          maxLength: 12
+                          pattern: ^([0-9]{1,9}[mhdw]?|infinite)$
+                          type: string
+                        mode:
+                          description: |-
+                            Mode is Server (default) or Relay. A relay segment forwards requests to
+                            relay.servers and holds no bindings.
+                          enum:
+                          - Server
+                          - Relay
+                          type: string
+                        options:
+                          description: Options overrides the global DHCP options for
+                            this network.
+                          properties:
+                            bootFile:
+                              description: BootFile is the boot file name for network
+                                boot (DHCP option 67).
+                              maxLength: 128
+                              type: string
+                            custom:
+                              description: Custom is a list of raw dnsmasq --dhcp-option
+                                values for passthrough.
+                              items:
+                                maxLength: 128
+                                pattern: ^(dhcp-option=)?(option6?:[a-z][a-z0-9-]*|[0-9]{1,3})(,[A-Za-z0-9._:/-]+)*$
+                                type: string
+                              type: array
+                            domainName:
+                              description: DomainName is the domain name sent to clients
+                                (DHCP option 15).
+                              maxLength: 253
+                              type: string
+                            mtu:
+                              description: MTU sets the interface MTU for DHCP clients
+                                (DHCP option 26).
+                              format: int32
+                              maximum: 65535
+                              minimum: 68
+                              type: integer
+                            ntpServers:
+                              description: NTPServers is a list of NTP server addresses
+                                (DHCP option 42).
+                              items:
+                                maxLength: 253
+                                pattern: ^[A-Za-z0-9.-]+$
+                                type: string
+                              maxItems: 3
+                              type: array
+                            router:
+                              description: Router overrides the default gateway (DHCP
+                                option 3).
+                              maxLength: 15
+                              pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                              type: string
+                            routes:
+                              description: Routes are classless static routes sent
+                                to clients (DHCP option 121).
+                              items:
+                                description: ClasslessRoute is one route sent to DHCP
+                                  clients in option 121.
+                                properties:
+                                  destination:
+                                    description: Destination is the network the route
+                                      reaches, as an IPv4 CIDR.
+                                    maxLength: 18
+                                    pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$
+                                    type: string
+                                  via:
+                                    description: Via is the next hop.
+                                    maxLength: 15
+                                    pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                                    type: string
+                                required:
+                                - destination
+                                - via
+                                type: object
+                              maxItems: 16
+                              type: array
+                            tftpServer:
+                              description: |-
+                                TFTPServer is the boot server for network boot (DHCP option 66): an IPv4
+                                address or a name.
+                              maxLength: 253
+                              type: string
+                          type: object
+                        range:
+                          description: Range defines a custom DHCP address range for
+                            this network.
+                          properties:
+                            end:
+                              description: End is the last IP address in the DHCP
+                                pool.
+                              maxLength: 15
+                              pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                              type: string
+                            start:
+                              description: Start is the first IP address in the DHCP
+                                pool.
+                              maxLength: 15
+                              pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                              type: string
+                          required:
+                          - end
+                          - start
+                          type: object
+                        relay:
+                          description: Relay names the DHCP servers a Relay segment
+                            forwards to.
+                          properties:
+                            servers:
+                              description: Servers are the IPv4 addresses of the DHCP
+                                servers.
+                              items:
+                                maxLength: 15
+                                pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                                type: string
+                              maxItems: 3
+                              minItems: 1
+                              type: array
+                          required:
+                          - servers
+                          type: object
+                        reservations:
+                          description: Reservations defines static MAC→IP reservations
+                            for this network.
+                          items:
+                            description: DHCPStaticReservation maps a MAC address
+                              to a fixed IP.
+                            properties:
+                              dns:
+                                description: DNS lists the DNS servers for this client
+                                  (DHCP option 6), at most 3.
+                                items:
+                                  maxLength: 15
+                                  pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                                  type: string
+                                maxItems: 3
+                                type: array
+                              gateway:
+                                description: Gateway is the default gateway for this
+                                  client (DHCP option 3).
+                                maxLength: 15
+                                pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                                type: string
+                              hostname:
+                                description: Hostname is an optional hostname for
+                                  the reservation.
+                                maxLength: 253
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                              ip:
+                                description: IP is the reserved IP address (e.g. "10.100.0.50").
+                                maxLength: 15
+                                pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                                type: string
+                              leaseTime:
+                                description: |-
+                                  LeaseTime is this client's lease duration, in the same form as the
+                                  segment's.
+                                maxLength: 12
+                                pattern: ^([0-9]{1,9}[mhdw]?|infinite)$
+                                type: string
+                              mac:
+                                description: MAC is the hardware address (e.g. "fa:16:3e:aa:bb:cc").
+                                maxLength: 17
+                                pattern: ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$
+                                type: string
+                              options:
+                                description: |-
+                                  Options are extra DHCP options for this client, in the same form as
+                                  spec.dhcp.options.custom.
+                                items:
+                                  maxLength: 128
+                                  pattern: ^(dhcp-option=)?(option6?:[a-z][a-z0-9-]*|[0-9]{1,3})(,[A-Za-z0-9._:/-]+)*$
+                                  type: string
+                                maxItems: 16
+                                type: array
+                            required:
+                            - ip
+                            - mac
+                            type: object
+                          type: array
+                      type: object
+                    dns:
+                      description: DNS overrides the gateway's DNS forwarder settings
+                        for this network.
+                      properties:
+                        enabled:
+                          description: Enabled overrides spec.dns.enabled for this
+                            segment.
+                          type: boolean
+                        upstream:
+                          description: Upstream replaces the gateway's default-zone
+                            servers for this segment.
+                          items:
+                            maxLength: 15
+                            pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                            type: string
+                          maxItems: 3
+                          type: array
+                        zones:
+                          description: Zones replace the gateway's zone list for this
+                            segment.
+                          items:
+                            description: DNSZone sends names under Name to Servers.
+                            properties:
+                              name:
+                                description: Name is the FQDN suffix, for example
+                                  corp.example.com.
+                                maxLength: 253
+                                type: string
+                              servers:
+                                description: Servers are the IPv4 addresses to ask
+                                  (1 to 3).
+                                items:
+                                  maxLength: 15
+                                  pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}$
+                                  type: string
+                                maxItems: 3
+                                minItems: 1
+                                type: array
+                            required:
+                            - name
+                            - servers
+                            type: object
+                          maxItems: 32
+                          type: array
+                      type: object
+                    kind:
+                      description: Kind specifies whether this is a ClusterUserDefinedNetwork
+                        or UserDefinedNetwork.
+                      enum:
+                      - ClusterUserDefinedNetwork
+                      - UserDefinedNetwork
+                      type: string
+                    name:
+                      description: Name is the CUDN or UDN name.
+                      minLength: 1
+                      type: string
+                    namespace:
+                      description: Namespace is the namespace of the UserDefinedNetwork.
+                        Required for UDN kind.
+                      type: string
+                  required:
+                  - address
+                  - kind
+                  - name
+                  type: object
+                minItems: 1
+                type: array
+              pod:
+                description: Pod defines pod-level overrides for the router pod.
+                properties:
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    description: NodeSelector constrains the router pod to nodes matching
+                      these labels.
+                    type: object
+                  priorityClassName:
+                    description: PriorityClassName specifies the priority class for
+                      pod scheduling priority.
+                    type: string
+                  resources:
+                    description: Resources defines CPU and memory requests/limits
+                      for the router container.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This is an alpha field and requires enabling the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  runtimeClassName:
+                    description: RuntimeClassName specifies the RuntimeClass for CPU
+                      pinning or other runtime features.
+                    type: string
+                  tolerations:
+                    description: Tolerations allows the router pod to schedule on
+                      tainted nodes.
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists and Equal. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    type: array
+                type: object
+              uplink:
+                description: |-
+                  Uplink is the VPC-facing interface configuration.
+                  When nil, the gateway operates as an internal-only router with no VPC uplink.
+                properties:
+                  floatingIP:
+                    description: FloatingIP controls floating IP allocation for the
+                      uplink VNI.
+                    properties:
+                      enabled:
+                        default: false
+                        description: Enabled controls whether a floating IP is allocated
+                          for the gateway.
+                        type: boolean
+                      id:
+                        description: ID is an existing floating IP ID to use instead
+                          of creating a new one.
+                        type: string
+                    required:
+                    - enabled
+                    type: object
+                  namespace:
+                    description: Namespace is the namespace where the uplink network-attachment-definition
+                      exists.
+                    type: string
+                  network:
+                    description: Network is the name of the LocalNet CUDN/UDN for
+                      the VPC-facing interface.
+                    minLength: 1
+                    type: string
+                  publicAddressRange:
+                    description: |-
+                      PublicAddressRange controls VPC Public Address Range provisioning for the gateway.
+                      When enabled, a PAR is allocated and an ingress routing table is created to route
+                      the public CIDR block to the gateway's uplink VNI.
+                    properties:
+                      enabled:
+                        default: false
+                        description: Enabled controls whether a PAR is provisioned
+                          for this gateway.
+                        type: boolean
+                      id:
+                        description: |-
+                          ID is an existing PAR ID to adopt instead of creating a new one.
+                          When set, the operator will not create or delete the PAR, only manage
+                          the ingress routing table and routes.
+                        type: string
+                      prefixLength:
+                        default: 32
+                        description: PrefixLength is the CIDR prefix for the PAR (/28=16,
+                          /29=8, /30=4, /31=2, /32=1 IPs).
+                        enum:
+                        - 28
+                        - 29
+                        - 30
+                        - 31
+                        - 32
+                        type: integer
+                    required:
+                    - enabled
+                    type: object
+                  securityGroupIDs:
+                    description: SecurityGroupIDs is a list of VPC security group
+                      IDs for the uplink VNI.
+                    items:
+                      type: string
+                    type: array
+                  vpcRoutes:
+                    description: VPCRoutes defines explicit VPC routes to create for
+                      this gateway.
+                    items:
+                      description: VPCRouteSpec defines a VPC route to be created
+                        for the gateway.
+                      properties:
+                        destination:
+                          description: Destination is the destination CIDR for the
+                            route.
+                          maxLength: 18
+                          minLength: 1
+                          pattern: ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$
+                          type: string
+                      required:
+                      - destination
+                      type: object
+                    type: array
+                required:
+                - network
+                type: object
+            required:
+            - networks
+            type: object
+          status:
+            description: VPCNetworkGatewayStatus defines the observed state of a VPCNetworkGateway.
+            properties:
+              conditions:
+                description: Conditions represent the latest available observations
+                  of the gateway's state.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              dnsmasqState:
+                description: |-
+                  DnsmasqState is what the operator applied to dnsmasq last time and any
+                  drain in progress, as JSON. The operator writes and reads it; nothing else
+                  should. It lives here, not on the ConfigMap, because namespace editors can
+                  write the ConfigMap but not the status.
+                type: string
+              drainUntil:
+                description: |-
+                  DrainUntil is when the gateway stops serving DHCP or DNS that the spec
+                  switched off. For one lease time after the switch-off the segment keeps
+                  answering, so guests holding the old settings do not lose service.
+                  Empty when nothing is draining.
+                format: date-time
+                type: string
+              floatingIP:
+                description: |-
+                  FloatingIP is the public floating IP address assigned to the gateway.
+                  Only populated when spec.uplink.floatingIP is set.
+                type: string
+              floatingIPAdopted:
+                description: |-
+                  FloatingIPAdopted is true when the floating IP came from spec.uplink.floatingIP.id
+                  rather than being created by the operator. Teardown unbinds an adopted
+                  floating IP and never deletes it.
+                type: boolean
+              floatingIPHeld:
+                description: |-
+                  FloatingIPHeld is true while the floating IP is unbound because the site
+                  holds the gateway back. Only such a floating IP is bound again when the
+                  site goes live; one unbound by hand stays unbound.
+                type: boolean
+              floatingIPID:
+                description: |-
+                  FloatingIPID is the VPC floating IP resource ID.
+                  Only populated when spec.uplink.floatingIP is set.
+                type: string
+              highAvailability:
+                description: |-
+                  HighAvailability reports the active and standby members. The flat uplink,
+                  pod and floating IP fields above always describe the active member.
+                properties:
+                  activeMember:
+                    description: ActiveMember is the index (0 or 1) of the member
+                      that carries traffic.
+                    format: int32
+                    type: integer
+                  epoch:
+                    description: |-
+                      Epoch goes up by one on every role change. A member refuses a role
+                      request with a lower epoch than it has seen.
+                    format: int64
+                    type: integer
+                  failoverStage:
+                    description: |-
+                      FailoverStage is set while a failover is unfinished: "Segment" until the
+                      new active member has taken the segment addresses, "VPC" until the floating
+                      IP and the routes follow it. An operator that restarts resumes from it.
+                    type: string
+                  lastFailoverReason:
+                    description: |-
+                      LastFailoverReason is PodGone, NodeLost, ProbeFailed, Manual or Update
+                      (a planned switch made before the active member is rebuilt).
+                    type: string
+                  lastFailoverSeconds:
+                    format: int32
+                    type: integer
+                  lastFailoverTime:
+                    format: date-time
+                    type: string
+                  members:
+                    description: Members holds one entry per member, indexed by member
+                      number.
+                    items:
+                      description: HAMember is one router pod of the pair and its
+                        own uplink.
+                      properties:
+                        index:
+                          format: int32
+                          type: integer
+                        nodeName:
+                          type: string
+                        podIP:
+                          description: PodIP is the member pod's cluster IP; the operator
+                            probes it.
+                          type: string
+                        podName:
+                          type: string
+                        ready:
+                          type: boolean
+                        role:
+                          description: Role is Active, Standby or Down.
+                          type: string
+                        routeAttached:
+                          type: boolean
+                        routeAttachmentID:
+                          type: string
+                        routeBMServerID:
+                          type: string
+                        routeIP:
+                          type: string
+                        routeMAC:
+                          type: string
+                        routeVNIID:
+                          description: |-
+                            The Route fields are this member's route VNI (see the status field of the
+                            same name); set only when spec.uplink.vpcRoutes is.
+                          type: string
+                        routeWorkerID:
+                          type: string
+                        uplinkAttached:
+                          description: |-
+                            UplinkAttached, UplinkAttachmentID and UplinkBMServerID are this member's
+                            uplink attachment identity (RYO mode); teardown uses them by ID.
+                          type: boolean
+                        uplinkAttachmentID:
+                          type: string
+                        uplinkBMServerID:
+                          type: string
+                        uplinkIP:
+                          type: string
+                        uplinkMAC:
+                          type: string
+                        uplinkVNIID:
+                          type: string
+                        uplinkWorkerID:
+                          type: string
+                      required:
+                      - index
+                      - ready
+                      - role
+                      type: object
+                    type: array
+                  standbyReady:
+                    description: StandbyReady is true when the standby is attached
+                      and answers probes.
+                    type: boolean
+                required:
+                - activeMember
+                - epoch
+                - standbyReady
+                type: object
+              ingressRoutingTableID:
+                description: |-
+                  IngressRoutingTableID is the ingress routing table ID for PAR traffic.
+                  Only populated when spec.uplink.publicAddressRange.enabled is true.
+                type: string
+              lastSyncTime:
+                description: LastSyncTime is the timestamp of the last successful
+                  sync.
+                format: date-time
+                type: string
+              message:
+                description: Message provides human-readable detail about the current
+                  status.
+                type: string
+              networks:
+                description: Networks reports the status of each attached network.
+                items:
+                  description: RouterNetworkStatus reports the status of a network
+                    attached to the router.
+                  properties:
+                    address:
+                      description: Address is the router's IP address on this network.
+                      type: string
+                    connected:
+                      description: Connected indicates whether the router has connectivity
+                        to this network.
+                      type: boolean
+                    dhcp:
+                      description: DHCP reports the DHCP status of this network.
+                      properties:
+                        enabled:
+                          description: Enabled indicates whether DHCP is active on
+                            this network.
+                          type: boolean
+                        poolEnd:
+                          description: PoolEnd is the last IP in the DHCP range.
+                          type: string
+                        poolStart:
+                          description: PoolStart is the first IP in the DHCP range.
+                          type: string
+                        reservationCount:
+                          description: ReservationCount is the number of static reservations
+                            configured.
+                          format: int32
+                          type: integer
+                      required:
+                      - enabled
+                      type: object
+                    dnsmasq:
+                      description: |-
+                        Dnsmasq reports the DHCP and DNS server of this network, as the router
+                        itself sees it. Empty when nothing runs here or the router cannot be read.
+                      properties:
+                        dns:
+                          description: DNS is true when the segment forwards DNS.
+                          type: boolean
+                        leases:
+                          description: Leases is the number of DHCP leases held.
+                          format: int32
+                          type: integer
+                        restarts:
+                          description: Restarts counts restarts in the last five minutes.
+                          format: int32
+                          type: integer
+                        running:
+                          description: Running is true while dnsmasq is up.
+                          type: boolean
+                      required:
+                      - running
+                      type: object
+                    name:
+                      description: Name is the network name.
+                      type: string
+                  required:
+                  - address
+                  - connected
+                  - name
+                  type: object
+                type: array
+              phase:
+                description: Phase is the current lifecycle phase of the gateway.
+                type: string
+              podIP:
+                description: PodIP is the cluster IP address of the router pod.
+                type: string
+              podName:
+                description: PodName is the name of the router pod managed by this
+                  gateway.
+                type: string
+              podReady:
+                description: PodReady indicates whether the router pod is running
+                  and ready.
+                type: boolean
+              publicAddressRangeAdopted:
+                description: |-
+                  PublicAddressRangeAdopted is true when the PAR came from
+                  spec.uplink.publicAddressRange.id rather than being created by the
+                  operator. Teardown leaves an adopted PAR in place.
+                type: boolean
+              publicAddressRangeCIDR:
+                description: |-
+                  PublicAddressRangeCIDR is the allocated public CIDR block (e.g., "198.51.100.0/28").
+                  Only populated when spec.uplink.publicAddressRange.enabled is true.
+                type: string
+              publicAddressRangeID:
+                description: |-
+                  PublicAddressRangeID is the VPC PAR resource ID.
+                  Only populated when spec.uplink.publicAddressRange.enabled is true.
+                type: string
+              publishedDNS:
+                description: |-
+                  PublishedDNS is the DNS Services zone this gateway last wrote VM names
+                  into. When spec.dns.publish names another zone, or none, the records in
+                  this one are removed first.
+                properties:
+                  instanceID:
+                    description: InstanceID is the DNS Services instance (its GUID).
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  zoneID:
+                    description: ZoneID is the private zone's ID. A VM named vm1 becomes
+                      vm1.<zone name>.
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                required:
+                - instanceID
+                - zoneID
+                type: object
+              routeAttached:
+                description: |-
+                  RouteAttached is true once the route VNI has been bound to the bare metal
+                  server via a VLAN attachment (RYO mode).
+                type: boolean
+              routeAttachmentID:
+                description: |-
+                  RouteAttachmentID is the VPC VLAN attachment ID binding the route VNI to
+                  the bare metal server (RYO mode).
+                type: string
+              routeBMServerID:
+                description: |-
+                  RouteBMServerID is the bare metal server the route VLAN attachment was
+                  created on.
+                type: string
+              routeIP:
+                description: RouteIP is the reserved IP address on the route VNI.
+                type: string
+              routeMAC:
+                description: RouteMAC is the MAC address of the route VNI.
+                type: string
+              routeVNIID:
+                description: |-
+                  RouteVNIID is the VPC VNI ID of the route VNI: a second VNI in the uplink
+                  subnet, with infrastructure NAT and IP spoofing on, that carries the
+                  traffic the VPC routes to the gateway. Only populated when
+                  spec.uplink.vpcRoutes is set.
+                type: string
+              routeWorkerID:
+                description: |-
+                  RouteWorkerID is the ROVS worker (node name) the route VNI is attached to
+                  via the containers API. ROVS mode only.
+                type: string
+              siteHold:
+                description: |-
+                  SiteHold is Warm or PilotLight while this cluster's VPCSite holds the
+                  gateway back (no floating IP binding, VPC routes or ingress route); empty
+                  when the gateway is live.
+                type: string
+              syncStatus:
+                description: SyncStatus indicates whether the CR is in sync with the
+                  VPC API.
+                type: string
+              tenant:
+                description: |-
+                  Tenant records what the operator admitted for this object on behalf of a
+                  tenant. Nil for an object in a platform namespace.
+                properties:
+                  counts:
+                    description: Counts is what this object holds against the tenant's
+                      quota.
+                    properties:
+                      floatingIPs:
+                        format: int32
+                        type: integer
+                      gateways:
+                        format: int32
+                        type: integer
+                      loadBalancers:
+                        description: |-
+                          LoadBalancers counts VPC load balancers only. A gateway-engine load
+                          balancer makes no VPC resource and counts zero.
+                        format: int32
+                        type: integer
+                      networks:
+                        description: |-
+                          Networks counts the networks the tenant made itself, from the networks
+                          that carry its tenant label.
+                        format: int32
+                        type: integer
+                      publicAddressRanges:
+                        format: int32
+                        type: integer
+                      siteVPNs:
+                        description: 'SiteVPNs counts VPC VPN gateways: site VPNs
+                          run by the VPC service.'
+                        format: int32
+                        type: integer
+                      vms:
+                        format: int32
+                        type: integer
+                      vnis:
+                        format: int32
+                        type: integer
+                    type: object
+                  tenant:
+                    description: Tenant is the name of the Tenant the object was admitted
+                      under.
+                    type: string
+                required:
+                - counts
+                - tenant
+                type: object
+              uplinkAttached:
+                description: |-
+                  UplinkAttached is true once the uplink VNI has been bound to the bare
+                  metal server via a VLAN attachment (RYO mode). Without this binding the
+                  VPC fabric does not carry the VNI's traffic.
+                type: boolean
+              uplinkAttachmentID:
+                description: |-
+                  UplinkAttachmentID is the VPC VLAN attachment ID binding the uplink VNI
+                  to the bare metal server (RYO mode). Teardown deletes by this ID so it
+                  never touches another gateway's attachment.
+                type: string
+              uplinkBMServerID:
+                description: |-
+                  UplinkBMServerID is the bare metal server the uplink VLAN attachment was
+                  created on. Recorded so teardown targets the same server even if the
+                  cluster's node set has changed since attach.
+                type: string
+              uplinkIP:
+                description: |-
+                  UplinkIP is the reserved IP address on the uplink VNI.
+                  Only populated when spec.uplink is set.
+                type: string
+              uplinkMAC:
+                description: |-
+                  UplinkMAC is the MAC address of the uplink VNI.
+                  Only populated when spec.uplink is set.
+                type: string
+              uplinkNetwork:
+                description: |-
+                  UplinkNetwork records the uplink network ("name/namespace") the uplink VNI
+                  was created for. The operator replaces the VNI only when spec.uplink
+                  points at a different network than this.
+                type: string
+              uplinkVNIID:
+                description: |-
+                  UplinkVNIID is the VPC VNI ID allocated for the uplink interface.
+                  Only populated when spec.uplink is set.
+                type: string
+              uplinkWorkerID:
+                description: |-
+                  UplinkWorkerID is the ROVS worker (node name) the uplink VNI is attached
+                  to via the containers API. ROVS mode only — RYO uses UplinkBMServerID,
+                  which is a VPC bare metal server ID and not the same identifier.
+                type: string
+              vpcRouteIDs:
+                description: VPCRouteIDs is the list of VPC route IDs created for
+                  this gateway.
+                items:
+                  type: string
+                type: array
+            required:
+            - podReady
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
